@@ -25,7 +25,7 @@
 
 | 平台 | `amd64` | `arm64` |
 | :--- | :--- | :--- |
-| **Windows** | `-setup.exe`, `.zip` | `-setup.exe`, `.zip` |
+| **Windows** | `.exe`（免安装单文件）, `-setup.exe` | `.exe`（免安装单文件）, `-setup.exe` |
 | **Linux** | `.deb`, `.rpm`, `.tar.gz` | `.deb`, `.rpm`, `.tar.gz` |
 
 ## 可选代码签名 Secrets

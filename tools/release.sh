@@ -73,15 +73,13 @@ trap cleanup EXIT
 echo "== Building Micros Scan v$version (platforms: $platforms, arches: $arches)"
 go build -o "$work/viva-cli" github.com/vivaui/viva/cmd/viva
 
-build_and_package() {
+build_program() {
 	local target=$1
 	local arch=$2
-	shift 2
+	local program=$3
 
-	local program="$work/program-$target-$arch/micros-scan"
 	local libname="libwechat_qrcode_bridge.so"
 	if [ "$target" = "windows" ]; then
-		program="${program}.exe"
 		libname="wechat_qrcode_bridge.dll"
 	fi
 
@@ -96,6 +94,19 @@ build_and_package() {
 
 	echo "--> [$target/$arch] viva build"
 	"$work/viva-cli" build "${build_args[@]}"
+}
+
+build_and_package() {
+	local target=$1
+	local arch=$2
+	shift 2
+
+	local program="$work/program-$target-$arch/micros-scan"
+	if [ "$target" = "windows" ]; then
+		program="${program}.exe"
+	fi
+
+	build_program "$target" "$arch" "$program"
 
 	echo "--> [$target/$arch] viva package ($*)"
 	"$work/viva-cli" package --target "$target" --arch "$arch" --program "$program" "$@"
@@ -114,9 +125,16 @@ if want_platform windows; then
 	echo "== Windows"
 	for arch in amd64 arm64; do
 		if want_arch "$arch"; then
-			build_and_package windows "$arch" --format zip -o "$out"
+			program="$work/program-windows-$arch/micros-scan.exe"
+			build_program windows "$arch" "$program"
+
+			portable="$out/micros-scan-${version}-windows-${arch}.exe"
+			cp "$program" "$portable"
+			echo "--> [windows/$arch] portable single-file exe: $portable"
+
 			if command -v makensis >/dev/null 2>&1; then
-				build_and_package windows "$arch" --format nsis -o "$out"
+				echo "--> [windows/$arch] viva package (--format nsis -o $out)"
+				"$work/viva-cli" package --target windows --arch "$arch" --program "$program" --format nsis -o "$out"
 			else
 				echo "warning: makensis not found; skipped Windows $arch NSIS installer" >&2
 			fi
