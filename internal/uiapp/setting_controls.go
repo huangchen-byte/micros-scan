@@ -59,6 +59,32 @@ var settingHelpIcon = gfx.Icon{
 	},
 }
 
+// settingChevronDownIcon is a 24x24 downward chevron glyph for collapsible headers.
+var settingChevronDownIcon = gfx.Icon{
+	ViewBox: 24,
+	Stroke:  2,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(6, 9),
+		gfx.LineTo(12, 15),
+		gfx.LineTo(18, 9),
+	},
+}
+
+// settingChevronUpIcon is a 24x24 upward chevron glyph for expanded headers.
+var settingChevronUpIcon = gfx.Icon{
+	ViewBox: 24,
+	Stroke:  2,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(18, 15),
+		gfx.LineTo(12, 9),
+		gfx.LineTo(6, 15),
+	},
+}
+
 // settingPathOptions configures a read-only path display + picker button row.
 type settingPathOptions struct {
 	ButtonText  string
@@ -120,6 +146,59 @@ func settingSectionWithExtra(title, description string, extra func(), rows ...fu
 				}
 			})
 	})
+}
+
+// settingCollapsibleSection renders a bordered card whose top header toggles
+// expansion of the inner rows, displaying a compact summary when collapsed.
+func settingCollapsibleSection(title, countLabel, summary string, open *bool, rows ...func()) {
+	theme := ui.PageTheme()
+	rim := theme.Foreground
+	rim.Alpha *= 0.12
+	hoverBg := theme.Foreground
+	hoverBg.Alpha = 0.04
+
+	ui.Column().
+		FillWidth().
+		Background(theme.Card).
+		Border(1, rim).
+		Radius(theme.Metrics.RadiusSurface + 2).
+		Children(func() {
+			ui.DisclosureBase(open, title).
+				FillWidth().
+				PadX(settingRowPadX).
+				PadY(settingRowPadY).
+				Hover(ui.Look{}.Background(hoverBg)).
+				Children(func() {
+					ui.Row().FillWidth().Items(ui.Center).Gap(12).Children(func() {
+						ui.Column().Grow(1).Basis(0).Gap(2).Children(func() {
+							ui.Row().Items(ui.Center).Gap(8).Children(func() {
+								ui.Text(title).FontSize(settingTitleFontSize).Weight(gfx.WeightSemibold)
+								if countLabel != "" {
+									ui.Badge(countLabel).Secondary()
+								}
+							})
+							if summary != "" {
+								ui.Wrap(summary).FontSize(settingDescFontSize).Muted()
+							}
+						})
+						chevron := settingChevronDownIcon
+						if *open {
+							chevron = settingChevronUpIcon
+						}
+						ui.Icon(chevron).Size(16, 16).Muted().Shrink(0)
+					})
+				})
+
+			if *open {
+				for _, row := range rows {
+					if row == nil {
+						continue
+					}
+					ui.Divider()
+					row()
+				}
+			}
+		})
 }
 
 // settingRow renders the canonical horizontal setting row:

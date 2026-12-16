@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/inputnumber"
 
@@ -14,7 +15,20 @@ import (
 	"micros-scan/internal/recognizer/barcode"
 )
 
+type settingsCategory uint8
+
+const (
+	settingsCatListen settingsCategory = iota
+	settingsCatWorker
+	settingsCatHTTP
+	settingsCatDesktop
+)
+
 type settingsForm struct {
+	activeCategory     settingsCategory
+	searchQuery        string
+	advancedListenOpen bool
+
 	uploadHost          string
 	uploadPort          string
 	uploadPath          string
@@ -255,386 +269,667 @@ func (m *Model) pickDirectoryAfterPaint(title string, target *string, errPrefix 
 	})
 }
 
+type settingSearchItem struct {
+	keywords string
+	render   func()
+}
+
 func (m *Model) renderSettingsView() {
 	m.settings.initControls()
 	logLevels := []string{"debug", "info", "warn", "error"}
 	changed := false
 
-	ui.Column().FillWidth().Gap(settingSectionGap).Children(func() {
-		// Top action bar: instant auto-save removes manual save/revert buttons; keep reset to defaults only.
-		ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
-			if ui.Button("恢复默认参数").Secondary().Clicked() {
-				m.settings.loadFromConfig(config.Default())
-				m.saveSettings(true)
-			}
-			ui.Spacer()
-			ui.Text("修改后自动保存 | 带 * 为启动监控必填项").FontSize(12).Muted()
-		})
-
-		// Section 1: Listen & Upload
-		settingSection(
-			"目录监听与远程上传",
-			"配置扫描仪落盘目录、结果归档目录及远程接收接口",
-			func() {
-				settingPathRow(
-					settingRowMeta{
-						Title:    "监听目录",
-						Tooltip:  "扫描仪落盘图片的监控目录（listen.read_path），默认在程序同级目录新建 scanImg。",
-						Required: true,
-					},
-					m.settings.readPath,
-					settingPathOptions{
-						ButtonText: "选择",
-						EmptyText:  "未设置（默认 scanImg）",
-						Disabled:   m.dialogBusy,
-						OnPick: func() {
-							m.pickDirectoryAfterPaint("选择监听目录", &m.settings.readPath, "选择监听目录失败")
-						},
-					},
-				)
+	// Reusable row renderers shared across category views and cross-category search.
+	rowReadPath := func() {
+		settingPathRow(
+			settingRowMeta{
+				Title:    "监听目录",
+				Tooltip:  "扫描仪落盘图片的监控目录（listen.read_path），默认在程序同级目录新建 scanImg。",
+				Required: true,
+			},
+			m.settings.readPath,
+			settingPathOptions{
+				ButtonText: "选择",
+				EmptyText:  "未设置（默认 scanImg）",
+				Disabled:   m.dialogBusy,
+				OnPick: func() {
+					m.pickDirectoryAfterPaint("选择监听目录", &m.settings.readPath, "选择监听目录失败")
+				},
+			},
+		)
+	}
+	rowBackPath := func() {
+		settingPathRow(
+			settingRowMeta{
+				Title:   "备份目录",
+				Tooltip: "处理后按结果加前缀归档（upload_success_ / upload_failed_ / error_）；留空则直接删除原文件。",
+			},
+			m.settings.backPath,
+			settingPathOptions{
+				ButtonText: "选择",
+				EmptyText:  "未设置（直接删除原文件）",
+				Disabled:   m.dialogBusy,
+				AllowClear: true,
+				OnPick: func() {
+					m.pickDirectoryAfterPaint("选择备份目录", &m.settings.backPath, "选择备份目录失败")
+				},
+				OnClear: func() {
+					m.settings.backPath = ""
+					changed = true
+				},
+			},
+		)
+	}
+	rowUploadAddr := func() {
+		settingBlockRow(
+			settingRowMeta{
+				Title:       "远程上传地址",
+				Description: m.settings.uploadURLPreview(),
+				Required:    true,
 			},
 			func() {
-				settingPathRow(
-					settingRowMeta{
-						Title:   "备份目录",
-						Tooltip: "处理后按结果加前缀归档（upload_success_ / upload_failed_ / error_）；留空则直接删除原文件。",
-					},
-					m.settings.backPath,
-					settingPathOptions{
-						ButtonText: "选择",
-						EmptyText:  "未设置（直接删除原文件）",
-						Disabled:   m.dialogBusy,
-						AllowClear: true,
-						OnPick: func() {
-							m.pickDirectoryAfterPaint("选择备份目录", &m.settings.backPath, "选择备份目录失败")
-						},
-						OnClear: func() {
-							m.settings.backPath = ""
+				ui.Row().FillWidth().Items(ui.Center).Gap(10).Children(func() {
+					ui.Row().Grow(2).Basis(0).Items(ui.Center).Gap(6).Children(func() {
+						ui.Text("IP").FontSize(12).Muted()
+						if ui.TextField(&m.settings.uploadHost, "远程上传 IP", "例如 192.168.21.223 或 https://example.com").Grow(1).Changed() {
 							changed = true
-						},
-					},
-				)
-			},
-			func() {
-				settingBlockRow(
-					settingRowMeta{
-						Title:       "远程上传地址",
-						Description: m.settings.uploadURLPreview(),
-						Required:    true,
-					},
-					func() {
-						ui.Row().FillWidth().Items(ui.Center).Gap(10).Children(func() {
-							ui.Row().Grow(2).Basis(0).Items(ui.Center).Gap(6).Children(func() {
-								ui.Text("IP").FontSize(12).Muted()
-								if ui.TextField(&m.settings.uploadHost, "远程上传 IP", "例如 192.168.21.223 或 https://example.com").Grow(1).Changed() {
-									changed = true
-								}
-							})
-							ui.Row().Width(136).Items(ui.Center).Gap(6).Children(func() {
-								ui.Text("端口").FontSize(12).Muted()
-								if ui.TextField(&m.settings.uploadPort, "远程上传端口", strconv.Itoa(config.DefaultUploadPort)).Grow(1).Changed() {
-									changed = true
-								}
-							})
-							ui.Row().Grow(3).Basis(0).Items(ui.Center).Gap(6).Children(func() {
-								ui.Text("路径").FontSize(12).Muted()
-								if ui.TextField(&m.settings.uploadPath, "远程上传路径", config.DefaultUploadPath).Grow(1).Changed() {
-									changed = true
-								}
-							})
-						})
-					},
-				)
-			},
-			func() {
-				if settingNumberRow(
-					settingRowMeta{
-						Title:       "轮询间隔 (ms)",
-						Description: "目录扫描周期，范围 100 至 600000 ms，默认 5000 ms。",
-					},
-					m.settings.numPollIntervalMS,
-					&m.settings.pollIntervalMS,
-				) {
-					changed = true
-				}
-			},
-			func() {
-				if settingNumberRow(
-					settingRowMeta{
-						Title:       "上传重试次数",
-						Description: "非 HTTP 200 或网络异常时指数退避重试次数，范围 0 至 20，默认 3。",
-					},
-					m.settings.numUploadRetryCount,
-					&m.settings.uploadRetryCount,
-				) {
-					changed = true
-				}
-			},
-			func() {
-				if settingNumberRow(
-					settingRowMeta{
-						Title:       "连接超时 (ms)",
-						Description: "建立 HTTP 连接超时时间，范围 100 至 60000 ms，默认 1000 ms。",
-					},
-					m.settings.numConnectTimeoutMS,
-					&m.settings.connectTimeoutMS,
-				) {
-					changed = true
-				}
-			},
-			func() {
-				if settingNumberRow(
-					settingRowMeta{
-						Title:       "读取超时 (ms)",
-						Description: "等待服务端响应超时时间，范围 500 至 120000 ms，默认 5000 ms。",
-					},
-					m.settings.numReadTimeoutMS,
-					&m.settings.readTimeoutMS,
-				) {
-					changed = true
-				}
-			},
-			func() {
-				if settingNumberRow(
-					settingRowMeta{
-						Title:       "稳定检测间隔 (ms)",
-						Description: "检测扫描仪是否写完文件的间隔，范围 0 至 10000 ms，默认 300 ms。",
-					},
-					m.settings.numStableCheckDelayMS,
-					&m.settings.stableCheckDelayMS,
-				) {
-					changed = true
-				}
-			},
-			func() {
-				if settingNumberRow(
-					settingRowMeta{
-						Title:       "稳定检测次数",
-						Description: "连续两次文件大小与修改时间一致即判定稳定，范围 0 至 100，默认 10。",
-					},
-					m.settings.numStableCheckRetries,
-					&m.settings.stableCheckRetries,
-				) {
-					changed = true
-				}
-			},
-			func() {
-				if settingTextRow(
-					settingRowMeta{
-						Title:       "允许扩展名",
-						Description: "逗号分隔的监控文件后缀白名单，自动忽略 .tmp / .part 等临时文件。",
-					},
-					&m.settings.allowedExtensions,
-					".png, .jpg, .jpeg, .bmp, .tif, .tiff",
-					280,
-				) {
-					changed = true
-				}
-			},
-			func() {
-				if settingSwitchRow(
-					settingRowMeta{
-						Title:       "启动监控时扫描存量图片",
-						Description: "开启后会处理目录内已存在的历史图片；关闭时仅处理启动后新落盘的文件。",
-					},
-					&m.settings.scanExistingOnStart,
-				) {
-					changed = true
-				}
+						}
+					})
+					ui.Row().Width(136).Items(ui.Center).Gap(6).Children(func() {
+						ui.Text("端口").FontSize(12).Muted()
+						if ui.TextField(&m.settings.uploadPort, "远程上传端口", strconv.Itoa(config.DefaultUploadPort)).Grow(1).Changed() {
+							changed = true
+						}
+					})
+					ui.Row().Grow(3).Basis(0).Items(ui.Center).Gap(6).Children(func() {
+						ui.Text("路径").FontSize(12).Muted()
+						if ui.TextField(&m.settings.uploadPath, "远程上传路径", config.DefaultUploadPath).Grow(1).Changed() {
+							changed = true
+						}
+					})
+				})
 			},
 		)
-
-		// Section 2: Worker Pool & Local HTTP Debug Server
-		settingSection(
-			"并发池与本地 HTTP 调试服务",
-			"控制 Worker 并发处理规模与兼容原 ScanController 的本地 HTTP 接口",
-			func() {
-				if settingNumberRow(
-					settingRowMeta{
-						Title:       "并发 Worker 数",
-						Description: "同时处理的图片数，建议不超过 CPU 核数，范围 1 至 64，默认 2。",
-					},
-					m.settings.numConcurrency,
-					&m.settings.concurrency,
-				) {
-					changed = true
-				}
+	}
+	rowPollInterval := func() {
+		if settingNumberRow(
+			settingRowMeta{
+				Title:       "轮询间隔 (ms)",
+				Description: "目录扫描周期，范围 100 至 600000 ms，默认 5000 ms。",
 			},
-			func() {
-				if settingNumberRow(
-					settingRowMeta{
-						Title:       "队列容量",
-						Description: "待处理任务缓冲队列上限，范围 10 至 10000，默认 200。",
-					},
-					m.settings.numQueueSize,
-					&m.settings.queueSize,
-				) {
-					changed = true
-				}
-			},
-			func() {
-				if settingNumberRow(
-					settingRowMeta{
-						Title:       "停机等待 (秒)",
-						Description: "停止监控时等待在途任务排空的最长时间，范围 0 至 300 秒，默认 30 秒。",
-					},
-					m.settings.numShutdownWaitSec,
-					&m.settings.shutdownWaitSec,
-				) {
-					changed = true
-				}
-			},
-			func() {
-				if settingSwitchRow(
-					settingRowMeta{
-						Title:       "启动时自动开启本地 HTTP 调试服务",
-						Description: "开启后暴露兼容原 ScanController 的 /scan/qrcode/* 内存调试接口。",
-					},
-					&m.settings.httpEnabled,
-				) {
-					changed = true
-				}
-			},
-			func() {
-				if settingTextRow(
-					settingRowMeta{
-						Title:       "监听地址",
-						Description: "本地调试服务绑定地址，默认 127.0.0.1 仅允许本机访问。",
-					},
-					&m.settings.httpHost,
-					"127.0.0.1",
-					220,
-				) {
-					changed = true
-				}
-			},
-			func() {
-				if settingNumberRow(
-					settingRowMeta{
-						Title:       "监听端口",
-						Description: "本地 HTTP 调试服务端口，范围 1 至 65535，默认 51706。",
-					},
-					m.settings.numHTTPPort,
-					&m.settings.httpPort,
-				) {
-					changed = true
-				}
-			},
-			func() {
-				if settingTextRow(
-					settingRowMeta{
-						Title:       "上下文路径",
-						Description: "调试接口根路径前缀，默认 /scan-config。",
-					},
-					&m.settings.httpContextPath,
-					"/scan-config",
-					220,
-				) {
-					changed = true
-				}
-			},
-			func() {
-				if settingNumberRow(
-					settingRowMeta{
-						Title:       "单图上限 (MB)",
-						Description: "调试接口单次上传图片大小限制，范围 1 至 200 MB，默认 10 MB。",
-					},
-					m.settings.numHTTPMaxFileMB,
-					&m.settings.httpMaxFileMB,
-				) {
-					changed = true
-				}
-			},
-		)
-
-		// Section 3: Desktop Behavior & Rolling Logs
-		settingSection(
-			"桌面行为与日志滚动",
-			"控制启动自动监控、系统托盘驻留及本地日志文件切片策略",
-			func() {
-				if settingSwitchRow(
-					settingRowMeta{
-						Title:       "启动应用时自动开始监控",
-						Description: "监听目录与远程上传地址均已配置时，打开程序即自动启动目录监控。",
-					},
-					&m.settings.autoStartMonitor,
-				) {
-					changed = true
-				}
-			},
-			func() {
-				if settingSwitchRow(
-					settingRowMeta{
-						Title:       "关闭窗口时最小化到系统托盘",
-						Description: "点击关闭按钮隐藏至托盘继续后台监控，右键托盘菜单可彻底退出程序。",
-					},
-					&m.settings.minimizeToTray,
-				) {
-					changed = true
-				}
-			},
-			func() {
-				settingPathRow(
-					settingRowMeta{
-						Title:       "日志目录",
-						Description: "按天与单文件上限自动滚动写入 micros-scan-info.log 与 micros-scan-error.log，默认在程序同级 config\\log。",
-					},
-					m.settings.logDir,
-					settingPathOptions{
-						ButtonText: "选择",
-						EmptyText:  "未设置（默认 config\\log）",
-						Disabled:   m.dialogBusy,
-						OnPick: func() {
-							m.pickDirectoryAfterPaint("选择日志目录", &m.settings.logDir, "选择日志目录失败")
-						},
-					},
-				)
-			},
-			func() {
-				if settingChoiceRow(
-					settingRowMeta{
-						Title:       "日志级别",
-						Description: "控制落盘及实时日志视图输出的最低级别，默认 INFO。",
-					},
-					&m.settings.logLevel,
-					logLevels,
-					func(v string) string { return strings.ToUpper(v) },
-				) {
-					changed = true
-				}
-			},
-			func() {
-				if settingNumberRow(
-					settingRowMeta{
-						Title:       "单文件上限 (MB)",
-						Description: "单个日志文件超过上限后自动切片归档，范围 1 至 2048 MB，默认 100 MB。",
-					},
-					m.settings.numLogMaxSizeMB,
-					&m.settings.logMaxSizeMB,
-				) {
-					changed = true
-				}
-			},
-			func() {
-				if settingNumberRow(
-					settingRowMeta{
-						Title:       "日志保留天数",
-						Description: "超期归档日志自动清理，0 表示不自动清理，范围 0 至 3650 天，默认 30 天。",
-					},
-					m.settings.numLogMaxAgeDays,
-					&m.settings.logMaxAgeDays,
-				) {
-					changed = true
-				}
-			},
-		)
-
-		modelDir := strings.TrimSpace(m.settings.qr.ModelDir)
-		if modelDir == "" {
-			modelDir = config.Default().QRCode.ModelDir
+			m.settings.numPollIntervalMS,
+			&m.settings.pollIntervalMS,
+		) {
+			changed = true
 		}
-		ui.Row().FillWidth().PadTop(4).Children(func() {
-			ui.Text("model落盘路径：" + modelDir).FontSize(12).Muted()
+	}
+	rowUploadRetry := func() {
+		if settingNumberRow(
+			settingRowMeta{
+				Title:       "上传重试次数",
+				Description: "非 HTTP 200 或网络异常时指数退避重试次数，范围 0 至 20，默认 3。",
+			},
+			m.settings.numUploadRetryCount,
+			&m.settings.uploadRetryCount,
+		) {
+			changed = true
+		}
+	}
+	rowConnectTimeout := func() {
+		if settingNumberRow(
+			settingRowMeta{
+				Title:       "连接超时 (ms)",
+				Description: "建立 HTTP 连接超时时间，范围 100 至 60000 ms，默认 1000 ms。",
+			},
+			m.settings.numConnectTimeoutMS,
+			&m.settings.connectTimeoutMS,
+		) {
+			changed = true
+		}
+	}
+	rowReadTimeout := func() {
+		if settingNumberRow(
+			settingRowMeta{
+				Title:       "读取超时 (ms)",
+				Description: "等待服务端响应超时时间，范围 500 至 120000 ms，默认 5000 ms。",
+			},
+			m.settings.numReadTimeoutMS,
+			&m.settings.readTimeoutMS,
+		) {
+			changed = true
+		}
+	}
+	rowStableDelay := func() {
+		if settingNumberRow(
+			settingRowMeta{
+				Title:       "稳定检测间隔 (ms)",
+				Description: "检测扫描仪是否写完文件的间隔，范围 0 至 10000 ms，默认 300 ms。",
+			},
+			m.settings.numStableCheckDelayMS,
+			&m.settings.stableCheckDelayMS,
+		) {
+			changed = true
+		}
+	}
+	rowStableRetries := func() {
+		if settingNumberRow(
+			settingRowMeta{
+				Title:       "稳定检测次数",
+				Description: "连续两次文件大小与修改时间一致即判定稳定，范围 0 至 100，默认 10。",
+			},
+			m.settings.numStableCheckRetries,
+			&m.settings.stableCheckRetries,
+		) {
+			changed = true
+		}
+	}
+	rowAllowedExt := func() {
+		if settingTextRow(
+			settingRowMeta{
+				Title:       "允许扩展名",
+				Description: "逗号分隔的监控文件后缀白名单，自动忽略 .tmp / .part 等临时文件。",
+			},
+			&m.settings.allowedExtensions,
+			".png, .jpg, .jpeg, .bmp, .tif, .tiff",
+			280,
+		) {
+			changed = true
+		}
+	}
+	rowScanExisting := func() {
+		if settingSwitchRow(
+			settingRowMeta{
+				Title:       "启动监控时扫描存量图片",
+				Description: "开启后会处理目录内已存在的历史图片；关闭时仅处理启动后新落盘的文件。",
+			},
+			&m.settings.scanExistingOnStart,
+		) {
+			changed = true
+		}
+	}
+	rowConcurrency := func() {
+		if settingNumberRow(
+			settingRowMeta{
+				Title:       "并发 Worker 数",
+				Description: "同时处理的图片数，建议不超过 CPU 核数，范围 1 至 64，默认 2。",
+			},
+			m.settings.numConcurrency,
+			&m.settings.concurrency,
+		) {
+			changed = true
+		}
+	}
+	rowQueueSize := func() {
+		if settingNumberRow(
+			settingRowMeta{
+				Title:       "队列容量",
+				Description: "待处理任务缓冲队列上限，范围 10 至 10000，默认 200。",
+			},
+			m.settings.numQueueSize,
+			&m.settings.queueSize,
+		) {
+			changed = true
+		}
+	}
+	rowShutdownWait := func() {
+		if settingNumberRow(
+			settingRowMeta{
+				Title:       "停机等待 (秒)",
+				Description: "停止监控时等待在途任务排空的最长时间，范围 0 至 300 秒，默认 30 秒。",
+			},
+			m.settings.numShutdownWaitSec,
+			&m.settings.shutdownWaitSec,
+		) {
+			changed = true
+		}
+	}
+	rowHTTPEnabled := func() {
+		if settingSwitchRow(
+			settingRowMeta{
+				Title:       "启动时自动开启本地 HTTP 调试服务",
+				Description: "开启后暴露兼容原 ScanController 的 /scan/qrcode/* 内存调试接口。",
+			},
+			&m.settings.httpEnabled,
+		) {
+			changed = true
+		}
+	}
+	rowHTTPHost := func() {
+		if settingTextRow(
+			settingRowMeta{
+				Title:       "监听地址",
+				Description: "本地调试服务绑定地址，默认 127.0.0.1 仅允许本机访问。",
+			},
+			&m.settings.httpHost,
+			"127.0.0.1",
+			220,
+		) {
+			changed = true
+		}
+	}
+	rowHTTPPort := func() {
+		if settingNumberRow(
+			settingRowMeta{
+				Title:       "监听端口",
+				Description: "本地 HTTP 调试服务端口，范围 1 至 65535，默认 51706。",
+			},
+			m.settings.numHTTPPort,
+			&m.settings.httpPort,
+		) {
+			changed = true
+		}
+	}
+	rowHTTPContextPath := func() {
+		if settingTextRow(
+			settingRowMeta{
+				Title:       "上下文路径",
+				Description: "调试接口根路径前缀，默认 /scan-config。",
+			},
+			&m.settings.httpContextPath,
+			"/scan-config",
+			220,
+		) {
+			changed = true
+		}
+	}
+	rowHTTPMaxFileMB := func() {
+		if settingNumberRow(
+			settingRowMeta{
+				Title:       "单图上限 (MB)",
+				Description: "调试接口单次上传图片大小限制，范围 1 至 200 MB，默认 10 MB。",
+			},
+			m.settings.numHTTPMaxFileMB,
+			&m.settings.httpMaxFileMB,
+		) {
+			changed = true
+		}
+	}
+	rowAutoStart := func() {
+		if settingSwitchRow(
+			settingRowMeta{
+				Title:       "启动应用时自动开始监控",
+				Description: "监听目录与远程上传地址均已配置时，打开程序即自动启动目录监控。",
+			},
+			&m.settings.autoStartMonitor,
+		) {
+			changed = true
+		}
+	}
+	rowMinimizeToTray := func() {
+		if settingSwitchRow(
+			settingRowMeta{
+				Title:       "关闭窗口时最小化到系统托盘",
+				Description: "点击关闭按钮隐藏至托盘继续后台监控，右键托盘菜单可彻底退出程序。",
+			},
+			&m.settings.minimizeToTray,
+		) {
+			changed = true
+		}
+	}
+	rowLogDir := func() {
+		settingPathRow(
+			settingRowMeta{
+				Title:       "日志目录",
+				Description: "按天与单文件上限自动滚动写入 micros-scan-info.log 与 micros-scan-error.log，默认在程序同级 config\\log。",
+			},
+			m.settings.logDir,
+			settingPathOptions{
+				ButtonText: "选择",
+				EmptyText:  "未设置（默认 config\\log）",
+				Disabled:   m.dialogBusy,
+				OnPick: func() {
+					m.pickDirectoryAfterPaint("选择日志目录", &m.settings.logDir, "选择日志目录失败")
+				},
+			},
+		)
+	}
+	rowLogLevel := func() {
+		if settingChoiceRow(
+			settingRowMeta{
+				Title:       "日志级别",
+				Description: "控制落盘及实时日志视图输出的最低级别，默认 INFO。",
+			},
+			&m.settings.logLevel,
+			logLevels,
+			func(v string) string { return strings.ToUpper(v) },
+		) {
+			changed = true
+		}
+	}
+	rowLogMaxSize := func() {
+		if settingNumberRow(
+			settingRowMeta{
+				Title:       "单文件上限 (MB)",
+				Description: "单个日志文件超过上限后自动切片归档，范围 1 至 2048 MB，默认 100 MB。",
+			},
+			m.settings.numLogMaxSizeMB,
+			&m.settings.logMaxSizeMB,
+		) {
+			changed = true
+		}
+	}
+	rowLogMaxAge := func() {
+		if settingNumberRow(
+			settingRowMeta{
+				Title:       "日志保留天数",
+				Description: "超期归档日志自动清理，0 表示不自动清理，范围 0 至 3650 天，默认 30 天。",
+			},
+			m.settings.numLogMaxAgeDays,
+			&m.settings.logMaxAgeDays,
+		) {
+			changed = true
+		}
+	}
+
+	modelDir := strings.TrimSpace(m.settings.qr.ModelDir)
+	if modelDir == "" {
+		modelDir = config.Default().QRCode.ModelDir
+	}
+	rowModelDir := func() {
+		settingRow(
+			settingRowMeta{
+				Title:       "model落盘路径",
+				Description: "WeChatQRCode 识别模型文件释放的本地目录（只读）。",
+			},
+			func() {
+				ui.Wrap(modelDir).
+					FontSize(settingDescFontSize + 1).
+					Muted().
+					MaxWidth(360).
+					TextEnd()
+				if ui.Button("复制").Outline().Small().Clicked() {
+					_ = ui.SetClipboardText(modelDir)
+				}
+			},
+		)
+	}
+
+	searchCatalog := []settingSearchItem{
+		{keywords: "监听目录 scanImg read_path 路径 扫描", render: rowReadPath},
+		{keywords: "备份目录 归档 删除 back_path 路径", render: rowBackPath},
+		{keywords: "远程上传地址 IP 端口 路径 url http upload", render: rowUploadAddr},
+		{keywords: "轮询间隔 ms 扫描周期 poll", render: rowPollInterval},
+		{keywords: "上传重试次数 退避 重试 retry", render: rowUploadRetry},
+		{keywords: "连接超时 ms http 超时 connect timeout", render: rowConnectTimeout},
+		{keywords: "读取超时 ms 响应 超时 read timeout", render: rowReadTimeout},
+		{keywords: "稳定检测间隔 ms 写完 文件 stable delay", render: rowStableDelay},
+		{keywords: "稳定检测次数 连续 文件 stable retries", render: rowStableRetries},
+		{keywords: "允许扩展名 后缀 png jpg bmp tif 白名单 ext", render: rowAllowedExt},
+		{keywords: "启动监控时扫描存量图片 历史 存量 scan existing", render: rowScanExisting},
+		{keywords: "并发 Worker 数 线程 CPU concurrency", render: rowConcurrency},
+		{keywords: "队列容量 缓冲 任务 queue", render: rowQueueSize},
+		{keywords: "停机等待 秒 排空 优雅关闭 shutdown", render: rowShutdownWait},
+		{keywords: "model落盘路径 模型 目录 wechat qrcode", render: rowModelDir},
+		{keywords: "启动时自动开启本地 HTTP 调试服务 ScanController 开关 http", render: rowHTTPEnabled},
+		{keywords: "监听地址 127.0.0.1 host http 调试", render: rowHTTPHost},
+		{keywords: "监听端口 51706 port http 调试", render: rowHTTPPort},
+		{keywords: "上下文路径 scan-config 前缀 context http", render: rowHTTPContextPath},
+		{keywords: "单图上限 MB 大小 限制 http", render: rowHTTPMaxFileMB},
+		{keywords: "启动应用时自动开始监控 自动启动 auto", render: rowAutoStart},
+		{keywords: "关闭窗口时最小化到系统托盘 托盘 后台 tray", render: rowMinimizeToTray},
+		{keywords: "日志目录 log 路径 dir", render: rowLogDir},
+		{keywords: "日志级别 DEBUG INFO WARN ERROR level", render: rowLogLevel},
+		{keywords: "单文件上限 MB 日志 切片 max size", render: rowLogMaxSize},
+		{keywords: "日志保留天数 清理 天 age", render: rowLogMaxAge},
+	}
+
+	theme := ui.PageTheme()
+	rim := theme.Foreground
+	rim.Alpha *= 0.12
+	hoverBg := theme.Foreground
+	hoverBg.Alpha = 0.05
+
+	type navEntry struct {
+		cat      settingsCategory
+		title    string
+		subtitle string
+		dotColor *gfx.Color
+	}
+	coreReady := strings.TrimSpace(m.settings.readPath) != "" && strings.TrimSpace(m.settings.uploadHost) != ""
+	listenDot := theme.Danger
+	if coreReady {
+		listenDot = theme.Success
+	}
+	httpSub := "已关闭"
+	var httpDot *gfx.Color
+	if m.settings.httpEnabled {
+		httpSub = fmt.Sprintf("已开启 :%d", int(math.Round(m.settings.httpPort)))
+		c := theme.Primary
+		httpDot = &c
+	}
+	navEntries := []navEntry{
+		{
+			cat:      settingsCatListen,
+			title:    "监听与上传",
+			subtitle: "核心目录与远程接口",
+			dotColor: &listenDot,
+		},
+		{
+			cat:      settingsCatWorker,
+			title:    "性能与模型",
+			subtitle: fmt.Sprintf("%d Worker · 队列 %d", int(math.Round(m.settings.concurrency)), int(math.Round(m.settings.queueSize))),
+		},
+		{
+			cat:      settingsCatHTTP,
+			title:    "HTTP 调试服务",
+			subtitle: httpSub,
+			dotColor: httpDot,
+		},
+		{
+			cat:      settingsCatDesktop,
+			title:    "桌面与日志",
+			subtitle: fmt.Sprintf("%s · 保留 %d 天", strings.ToUpper(m.settings.logLevel), int(math.Round(m.settings.logMaxAgeDays))),
+		},
+	}
+
+	trimmedQuery := strings.ToLower(strings.TrimSpace(m.settings.searchQuery))
+
+	ui.Row().Fill().Gap(16).Children(func() {
+		// Left sidebar: search box, category navigation, and reset action.
+		ui.Column().
+			Width(212).
+			Shrink(0).
+			Background(theme.Card).
+			Border(1, rim).
+			Radius(theme.Metrics.RadiusSurface + 2).
+			Pad(12).
+			Gap(10).
+			Children(func() {
+				ui.Row().FillWidth().Items(ui.Center).Gap(6).Children(func() {
+					ui.TextField(&m.settings.searchQuery, "搜索配置项", "搜索配置项...").Grow(1)
+					trimmedQuery = strings.ToLower(strings.TrimSpace(m.settings.searchQuery))
+					if trimmedQuery != "" {
+						if ui.Button("清除").Ghost().Small().Clicked() {
+							m.settings.searchQuery = ""
+							trimmedQuery = ""
+						}
+					}
+				})
+
+				ui.Column().FillWidth().Gap(4).Children(func() {
+					for _, item := range navEntries {
+						active := trimmedQuery == "" && m.settings.activeCategory == item.cat
+						btn := ui.ButtonBase(item.title).
+							FillWidth().
+							PadX(10).
+							PadY(8).
+							Radius(theme.Metrics.RadiusControl)
+						if active {
+							btn = btn.Background(theme.Muted).Border(1, rim)
+						} else {
+							btn = btn.Hover(ui.Look{}.Background(hoverBg))
+						}
+						if btn.Children(func() {
+							ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
+								ui.Column().Grow(1).Basis(0).Gap(2).Children(func() {
+									titleTxt := ui.Text(item.title).FontSize(13)
+									if active {
+										titleTxt.Weight(gfx.WeightSemibold)
+									}
+									ui.Text(item.subtitle).FontSize(11).Muted()
+								})
+								if item.dotColor != nil {
+									ui.Container().Width(7).Height(7).Radius(4).Background(*item.dotColor).Shrink(0)
+								}
+							})
+						}).Clicked() {
+							m.settings.activeCategory = item.cat
+							m.settings.searchQuery = ""
+							trimmedQuery = ""
+						}
+					}
+				})
+
+				ui.Spacer()
+				ui.Divider()
+
+				if ui.Button("恢复默认参数").Secondary().FillWidth().Clicked() {
+					m.settings.loadFromConfig(config.Default())
+					m.saveSettings(true)
+				}
+				ui.Wrap("修改后自动保存 | 带 * 为启动监控必填项").FontSize(11).Muted()
+			})
+
+		// Right detail pane: independently scrollable active category or search results.
+		ui.Column().Grow(1).Basis(0).Children(func() {
+			ui.Scroll().Fill().Children(func() {
+				ui.Column().FillWidth().Gap(settingSectionGap).PadRight(4).Children(func() {
+					if trimmedQuery != "" {
+						matched := make([]func(), 0, len(searchCatalog))
+						for _, item := range searchCatalog {
+							if strings.Contains(strings.ToLower(item.keywords), trimmedQuery) {
+								matched = append(matched, item.render)
+							}
+						}
+						if len(matched) == 0 {
+							settingSection(
+								"搜索结果 (0 项)",
+								"未找到匹配的配置项，请尝试其他关键词或清除搜索框。",
+								func() {
+									ui.Row().FillWidth().PadX(settingRowPadX).PadY(24).Children(func() {
+										ui.Text("没有匹配「" + strings.TrimSpace(m.settings.searchQuery) + "」的配置项").FontSize(13).Muted()
+									})
+								},
+							)
+						} else {
+							settingSection(
+								fmt.Sprintf("搜索结果 (%d 项)", len(matched)),
+								"已跨全部分组过滤匹配的配置项，修改后自动保存",
+								matched...,
+							)
+						}
+						return
+					}
+
+					switch m.settings.activeCategory {
+					case settingsCatListen:
+						settingSection(
+							"目录监听与远程上传",
+							"配置扫描仪落盘目录、结果归档目录及远程接收接口",
+							rowReadPath,
+							rowBackPath,
+							rowUploadAddr,
+						)
+						advSummary := fmt.Sprintf(
+							"轮询 %dms · 重试 %d 次 · 超时 %d/%dms · 稳定 %dms×%d",
+							int(math.Round(m.settings.pollIntervalMS)),
+							int(math.Round(m.settings.uploadRetryCount)),
+							int(math.Round(m.settings.connectTimeoutMS)),
+							int(math.Round(m.settings.readTimeoutMS)),
+							int(math.Round(m.settings.stableCheckDelayMS)),
+							int(math.Round(m.settings.stableCheckRetries)),
+						)
+						settingCollapsibleSection(
+							"高级参数：轮询、超时与文件稳定检测",
+							"8 项",
+							advSummary,
+							&m.settings.advancedListenOpen,
+							rowPollInterval,
+							rowUploadRetry,
+							rowConnectTimeout,
+							rowReadTimeout,
+							rowStableDelay,
+							rowStableRetries,
+							rowAllowedExt,
+							rowScanExisting,
+						)
+
+					case settingsCatWorker:
+						settingSection(
+							"并发处理池",
+							"控制 Worker 并发处理规模与停机排空时长",
+							rowConcurrency,
+							rowQueueSize,
+							rowShutdownWait,
+						)
+						settingSection(
+							"识别引擎与运行目录",
+							"原生 WeChatQRCode 识别模型落盘位置（只读）",
+							rowModelDir,
+						)
+
+					case settingsCatHTTP:
+						settingSection(
+							"本地 HTTP 调试服务",
+							"开启后暴露兼容原 ScanController 的本地内存调试接口",
+							rowHTTPEnabled,
+						)
+						if m.settings.httpEnabled {
+							host := strings.TrimSpace(m.settings.httpHost)
+							if host == "" {
+								host = "127.0.0.1"
+							}
+							ctxPath := strings.TrimSpace(m.settings.httpContextPath)
+							if ctxPath == "" {
+								ctxPath = "/scan-config"
+							}
+							endpointPreview := fmt.Sprintf("当前接口前缀: http://%s:%d%s/scan/qrcode/*", host, int(math.Round(m.settings.httpPort)), ctxPath)
+							settingSection(
+								"服务监听与限额",
+								endpointPreview,
+								rowHTTPHost,
+								rowHTTPPort,
+								rowHTTPContextPath,
+								rowHTTPMaxFileMB,
+							)
+						} else {
+							host := strings.TrimSpace(m.settings.httpHost)
+							if host == "" {
+								host = "127.0.0.1"
+							}
+							ui.Row().
+								FillWidth().
+								PadX(settingRowPadX).
+								PadY(settingRowPadY).
+								Background(theme.Card).
+								Border(1, rim).
+								Radius(theme.Metrics.RadiusSurface + 2).
+								Items(ui.Center).
+								Gap(12).
+								Children(func() {
+									ui.Wrap("当前处于关闭状态，开启后可配置监听地址、端口、上下文路径与单图上限。").FontSize(settingDescFontSize).Muted().Grow(1).Basis(0)
+									ui.Text(fmt.Sprintf("%s:%d", host, int(math.Round(m.settings.httpPort)))).FontSize(settingDescFontSize).Muted().Shrink(0)
+								})
+						}
+
+					case settingsCatDesktop:
+						settingSection(
+							"桌面行为",
+							"控制启动自动监控与系统托盘驻留策略",
+							rowAutoStart,
+							rowMinimizeToTray,
+						)
+						settingSection(
+							"日志滚动策略",
+							"控制本地日志文件落盘路径、级别与自动清理周期",
+							rowLogDir,
+							rowLogLevel,
+							rowLogMaxSize,
+							rowLogMaxAge,
+						)
+					}
+				})
+			})
 		})
 	})
 

@@ -210,18 +210,20 @@ func (m *Model) Page() {
 
 			ui.Divider()
 
-			ui.Scroll().Fill().Children(func() {
-				switch m.activeTab {
-				case TabDashboard:
-					m.renderDashboard()
-				case TabDebug:
-					m.renderDebugView()
-				case TabSettings:
-					m.renderSettingsView()
-				case TabLogs:
-					m.renderLogsView()
-				}
-			})
+			if m.activeTab == TabSettings {
+				m.renderSettingsView()
+			} else {
+				ui.Scroll().Fill().Children(func() {
+					switch m.activeTab {
+					case TabDashboard:
+						m.renderDashboard()
+					case TabDebug:
+						m.renderDebugView()
+					case TabLogs:
+						m.renderLogsView()
+					}
+				})
+			}
 		})
 	})
 }

@@ -18,7 +18,6 @@ import (
 	"github.com/makiuchi-d/gozxing"
 	"github.com/makiuchi-d/gozxing/oned"
 	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
 
@@ -429,6 +428,14 @@ func TestSettingsTabSaveValidationAndPersistence(t *testing.T) {
 		t.Fatalf("expected backup dir cleared to empty, got %q", mon.updatedCfg.Listen.BackPath)
 	}
 
+	// Advanced listen parameters are collapsed by default; expanding reveals the poll interval stepper.
+	if hasText(driver, "轮询间隔 (ms)") {
+		t.Fatal("expected advanced listen parameters collapsed by default")
+	}
+	clickControl(t, driver, "高级参数：轮询、超时与文件稳定检测")
+	if !hasText(driver, "轮询间隔 (ms)") {
+		t.Fatal("expected advanced listen parameters visible after expanding collapsible section")
+	}
 	// Step numeric control (轮询间隔 +500ms) using Viva inputnumber stepper.
 	clickControl(t, driver, "增加轮询间隔")
 	if err := driver.Pump(); err != nil {
@@ -492,11 +499,27 @@ func TestSettingsTabSaveValidationAndPersistence(t *testing.T) {
 		t.Fatal("expected reset-to-defaults auto-save confirmation banner")
 	}
 
-	// Scroll down to the bottom of the settings page, test segmented choice (日志级别),
-	// switch (启动应用时自动开始监控), and verify read-only model path footer.
-	if err := driver.Scroll(gfx.ScrollEvent{X: 520, Y: 350, DeltaY: 4000}); err != nil {
-		t.Fatal(err)
+	// Switch to 性能与模型 via left sidebar and verify worker controls + read-only model path card.
+	clickControl(t, driver, "性能与模型")
+	if !hasText(driver, "并发 Worker 数") || !hasText(driver, "model落盘路径") || !hasText(driver, def.QRCode.ModelDir) {
+		t.Fatalf("expected worker controls and read-only model path %q in 性能与模型 category", def.QRCode.ModelDir)
 	}
+
+	// Switch to HTTP 调试服务 and verify conditional visibility of sub-settings.
+	clickControl(t, driver, "HTTP 调试服务")
+	if hasText(driver, "单图上限 (MB)") {
+		t.Fatal("expected HTTP sub-settings hidden while HTTP debug service is disabled")
+	}
+	clickControl(t, driver, "启动时自动开启本地 HTTP 调试服务")
+	if !mon.updatedCfg.HTTP.Enabled {
+		t.Fatal("expected http.enabled toggled to true")
+	}
+	if !hasText(driver, "监听端口") || !hasText(driver, "单图上限 (MB)") {
+		t.Fatal("expected HTTP sub-settings revealed after enabling HTTP debug service")
+	}
+
+	// Switch to 桌面与日志 via left sidebar, test segmented choice (日志级别) and switch (启动应用时自动开始监控).
+	clickControl(t, driver, "桌面与日志")
 	clickControl(t, driver, "WARN")
 	if mon.updatedCfg.Logging.Level != "warn" {
 		t.Fatalf("expected logging.level updated to warn via segmented control, got %q", mon.updatedCfg.Logging.Level)
@@ -508,8 +531,21 @@ func TestSettingsTabSaveValidationAndPersistence(t *testing.T) {
 	if hasLabel(driver, "配置已自动保存") {
 		t.Fatal("expected no auto-save banner after toggling settings switch")
 	}
-	if !hasLabel(driver, "model落盘路径："+def.QRCode.ModelDir) {
-		t.Fatalf("expected bottom read-only model path label %q", "model落盘路径："+def.QRCode.ModelDir)
+
+	// Test cross-category search in left sidebar and clearing search.
+	clickControl(t, driver, "搜索配置项")
+	if err := driver.Type("队列容量"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if !hasText(driver, "搜索结果 (1 项)") || !hasText(driver, "队列容量") {
+		t.Fatal("expected cross-category search to locate 队列容量")
+	}
+	clickControl(t, driver, "清除")
+	if !hasText(driver, "桌面行为") {
+		t.Fatal("expected clearing search to restore active category view")
 	}
 }
 
