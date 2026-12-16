@@ -1,9 +1,7 @@
-# Multi-platform release pipeline for Micros Scan.
-# Adapted from t8y2/motty/.github/workflows/release.yml:
-# - macOS packages (.dmg, .zip) are built on macos-15 (Xcode/Cocoa/Metal required).
-# - Linux packages (.tar.gz, .deb, .rpm) for amd64/arm64 are built on ubuntu-24.04.
-# - Windows packages (NSIS .exe, portable .zip) for amd64/arm64 are built on windows-latest.
-# - Pushing a v* tag publishes all artifacts and SHA256SUMS to GitHub Releases.
+# Multi-platform release pipeline for Micros Scan (Windows + Linux, amd64 & arm64).
+# - Builds minimal static OpenCV WeChatQRCode C++ bridge library per target/arch.
+# - Runs Go unit + Viva headless UI tests + native WeChatQRCode integration test.
+# - Embeds target bridge library (-tags embed_bridge) and packages via Viva.
 name: Release
 
 on:
@@ -47,9 +45,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS, os: macos-15, platforms: mac }
-          - { name: Linux, os: ubuntu-24.04, platforms: linux }
-          - { name: Windows, os: windows-latest, platforms: windows }
+          - { name: Linux amd64, os: ubuntu-24.04, target: linux, arch: amd64 }
+          - { name: Linux arm64, os: ubuntu-24.04-arm, target: linux, arch: arm64 }
+          - { name: Windows amd64, os: windows-latest, target: windows, arch: amd64 }
+          - { name: Windows arm64, os: windows-latest, target: windows, arch: arm64 }
     steps:
       - uses: actions/checkout@v4
 
@@ -64,9 +63,41 @@ jobs:
             go mod tidy
           fi
 
-      - name: Run headless tests before packaging
+      - name: Install Linux C++ build tools
+        if: runner.os == 'Linux'
         shell: bash
-        run: go test ./...
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ git ninja-build rpm
+
+      - name: Cache static OpenCV 4.9.0
+        uses: actions/cache@v4
+        with:
+          path: build/native-cache/${{ matrix.target }}-${{ matrix.arch }}/opencv-install
+          key: opencv-4.9.0-${{ matrix.target }}-${{ matrix.arch }}-v1
+
+      - name: Build WeChatQRCode native bridge (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash tools/build-native-bridge.sh "${{ matrix.arch }}"
+
+      - name: Build WeChatQRCode native bridge (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tools/build-native-bridge.ps1 -Arch "${{ matrix.arch }}"
+
+      - name: Run unit, headless UI, and native WeChatQRCode tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            if [ "${{ matrix.arch }}" = "amd64" ]; then
+              MICROS_SCAN_BRIDGE_LIB="$PWD/internal/recognizer/wechat/prebuilt/windows_amd64/wechat_qrcode_bridge.dll" go test -v ./...
+            else
+              go test -v ./...
+            fi
+          else
+            MICROS_SCAN_BRIDGE_LIB="$PWD/internal/recognizer/wechat/prebuilt/linux_${{ matrix.arch }}/libwechat_qrcode_bridge.so" go test -v ./...
+          fi
 
       # Windows ARM64 NSIS installer requires NSIS 3.10+.
       - name: Install NSIS (Windows)
@@ -77,37 +108,17 @@ jobs:
           echo "C:\Program Files (x86)\NSIS" >> "$GITHUB_PATH"
           "/c/Program Files (x86)/NSIS/makensis.exe" -VERSION
 
-      # Optional: if APPLE_API_KEY_P8 secret is set, write it for notarytool.
-      - name: Write Apple Notary API key (macOS, optional)
-        if: runner.os == 'macOS'
-        env:
-          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-        run: |
-          if [ -n "$APPLE_API_KEY_P8" ]; then
-            printf '%s\n' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
-            echo "APPLE_API_KEY=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
-          fi
-
-      - name: Build and package (${{ matrix.platforms }})
+      - name: Build and package (${{ matrix.target }}/${{ matrix.arch }})
         shell: bash
         env:
-          # Optional macOS signing & notarization credentials read by viva package.
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          # Optional Windows code-signing credentials read by viva package.
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-        run: bash tools/release.sh --platforms "${{ matrix.platforms }}" --out "$RUNNER_TEMP/packages"
+        run: bash tools/release.sh --platforms "${{ matrix.target }}" --arch "${{ matrix.arch }}" --out "$RUNNER_TEMP/packages"
 
       - name: Upload platform packages
         uses: actions/upload-artifact@v4
         with:
-          name: packages-${{ matrix.platforms }}
+          name: packages-${{ matrix.target }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/packages/*
           if-no-files-found: error
           retention-days: 7

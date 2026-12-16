@@ -1,22 +1,23 @@
-# Build outputs
-build/
-dist/
-*.exe
-*.dll
-*.so
-*.dylib
-*.dmg
-*.deb
-*.rpm
-*.tar.gz
-*.zip
-
-# Go test / coverage
-*.test
-*.out
-
-# OS & Editor files
+/AGENTS.md
+/CLAUDE.md
+/build/
+/motty
+/motty-dev*
+/.dev-data/
+/.private/
+/.agents/
+/.claude/
+/.atomcode/
+/docs/competitors*.md
 .DS_Store
-Thumbs.db
-.vscode/
-.idea/
+/tmp/
+*.test
+__pycache__/
+*.pyc
+
+# website
+/website/node_modules/
+/.wrangler/
+
+# ide
+/.idea/

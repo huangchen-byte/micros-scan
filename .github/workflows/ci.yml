@@ -23,7 +23,6 @@ jobs:
         include:
           - { name: Linux, os: ubuntu-24.04 }
           - { name: Windows, os: windows-latest }
-          - { name: macOS, os: macos-15 }
     steps:
       - uses: actions/checkout@v4
 
@@ -41,6 +40,10 @@ jobs:
       - name: Run headless UI and unit tests
         shell: bash
         run: go test -v ./...
+
+      - name: Run go vet
+        shell: bash
+        run: go vet ./...
 
       - name: Build native binary
         shell: bash
