@@ -1,0 +1,141 @@
+# Multi-platform release pipeline for Micros Scan.
+# Adapted from t8y2/motty/.github/workflows/release.yml:
+# - macOS packages (.dmg, .zip) are built on macos-15 (Xcode/Cocoa/Metal required).
+# - Linux packages (.tar.gz, .deb, .rpm) for amd64/arm64 are built on ubuntu-24.04.
+# - Windows packages (NSIS .exe, portable .zip) for amd64/arm64 are built on windows-latest.
+# - Pushing a v* tag publishes all artifacts and SHA256SUMS to GitHub Releases.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build all platform packages as workflow artifacts without publishing a Release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-tag:
+    name: Verify version tag
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check viva.toml version matches tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' viva.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::git tag is $GITHUB_REF_NAME but viva.toml version is $version"
+            exit 1
+          fi
+          echo "Verified tag $GITHUB_REF_NAME matches viva.toml version $version"
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: [verify-tag]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS, os: macos-15, platforms: mac }
+          - { name: Linux, os: ubuntu-24.04, platforms: linux }
+          - { name: Windows, os: windows-latest, platforms: windows }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Ensure go.sum is present
+        shell: bash
+        run: |
+          if [ ! -f go.sum ]; then
+            go mod tidy
+          fi
+
+      - name: Run headless tests before packaging
+        shell: bash
+        run: go test ./...
+
+      # Windows ARM64 NSIS installer requires NSIS 3.10+.
+      - name: Install NSIS (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          choco install nsis -y --no-progress
+          echo "C:\Program Files (x86)\NSIS" >> "$GITHUB_PATH"
+          "/c/Program Files (x86)/NSIS/makensis.exe" -VERSION
+
+      # Optional: if APPLE_API_KEY_P8 secret is set, write it for notarytool.
+      - name: Write Apple Notary API key (macOS, optional)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          if [ -n "$APPLE_API_KEY_P8" ]; then
+            printf '%s\n' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+            echo "APPLE_API_KEY=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build and package (${{ matrix.platforms }})
+        shell: bash
+        env:
+          # Optional macOS signing & notarization credentials read by viva package.
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          # Optional Windows code-signing credentials read by viva package.
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: bash tools/release.sh --platforms "${{ matrix.platforms }}" --out "$RUNNER_TEMP/packages"
+
+      - name: Upload platform packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.platforms }}
+          path: ${{ runner.temp }}/packages/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Checksums & Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all platform packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          merge-multiple: true
+          path: dist
+
+      - name: Generate SHA256SUMS
+        working-directory: dist
+        run: |
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Micros Scan $GITHUB_REF_NAME" \
+            --generate-notes

@@ -1,0 +1,21 @@
+[app]
+name = "Micros Scan"
+id = "dev.micros.scan"
+version = "0.1.0"
+executable = "micros-scan"
+package = "./cmd/micros-scan"
+
+[build]
+out = "build/dist"
+
+[mac]
+category = "public.app-category.developer-tools"
+copyright = "Micros Scan"
+
+[windows]
+publisher = "Micros Scan"
+
+[linux]
+category = "Utility"
+comment = "Native Go desktop application built with Viva"
+keywords = ["scan", "micros", "desktop"]

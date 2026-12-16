@@ -1,0 +1,22 @@
+# Build outputs
+build/
+dist/
+*.exe
+*.dll
+*.so
+*.dylib
+*.dmg
+*.deb
+*.rpm
+*.tar.gz
+*.zip
+
+# Go test / coverage
+*.test
+*.out
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
