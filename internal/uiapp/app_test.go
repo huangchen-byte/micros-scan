@@ -268,15 +268,30 @@ func TestDashboardStartStopAndRetry(t *testing.T) {
 	if !hasLabel(driver, "监控运行中") || !mon.Running() {
 		t.Fatal("expected monitor running after clicking 开始监控")
 	}
+	if hasLabel(driver, "关闭提示") {
+		t.Fatal("expected no informational banner after starting monitor")
+	}
+
+	// Hovering a recent task record must display full record details in tooltip.
+	hoverControl(t, driver, "处理记录:rec-1")
+	if got := activeTooltipText(driver); !strings.Contains(got, "scan1.png") || !strings.Contains(got, "http 500") || !strings.Contains(got, "TID:abcd1234") {
+		t.Fatalf("expected full record tooltip on hover, got %q", got)
+	}
 
 	clickControl(t, driver, "重试")
-	if mon.retriedID != "rec-1" || !hasLabel(driver, "已重新提交任务: scan1.png") {
+	if mon.retriedID != "rec-1" {
 		t.Fatalf("expected retry triggered for rec-1, got %q", mon.retriedID)
+	}
+	if hasLabel(driver, "已重新提交任务") || hasLabel(driver, "关闭提示") {
+		t.Fatal("expected no informational banner after retrying record")
 	}
 
 	clickControl(t, driver, "停止监控")
 	if !hasLabel(driver, "监控已停止") || mon.Running() {
 		t.Fatal("expected monitor stopped after clicking 停止监控")
+	}
+	if hasLabel(driver, "关闭提示") {
+		t.Fatal("expected no informational banner after stopping monitor")
 	}
 }
 
@@ -312,6 +327,9 @@ func TestDebugTabImageRecognizeAndHTTPServerToggle(t *testing.T) {
 	clickControl(t, driver, "启动 HTTP 服务")
 	if !httpCtrl.Running() || !hasLabel(driver, "HTTP 调试开启") {
 		t.Fatal("expected local HTTP server started")
+	}
+	if hasLabel(driver, "关闭提示") {
+		t.Fatal("expected no informational banner after starting HTTP debug server")
 	}
 
 	clickControl(t, driver, "选择图片")
@@ -441,8 +459,8 @@ func TestSettingsTabSaveValidationAndPersistence(t *testing.T) {
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
 	}
-	if mon.updatedCfg.Listen.PollIntervalMS != 5500 {
-		t.Fatalf("expected poll_interval_ms stepped from 5000 to 5500, got %d", mon.updatedCfg.Listen.PollIntervalMS)
+	if mon.updatedCfg.Listen.PollIntervalMS != 1500 {
+		t.Fatalf("expected poll_interval_ms stepped from 1000 to 1500, got %d", mon.updatedCfg.Listen.PollIntervalMS)
 	}
 
 	// Verify default port (9099) and path (/api/micros-biz-file/eletricDoc/scanCode) are pre-filled;
@@ -562,6 +580,7 @@ func TestLogsTabFilterAndClear(t *testing.T) {
 		Level:   slog.LevelError,
 		TraceID: "99998888",
 		Message: "上传超时异常",
+		Attrs:   "url=http://192.168.21.223:9099/api/micros-biz-file/eletricDoc/scanCode error=context deadline exceeded",
 	})
 
 	m := NewModel(Deps{
@@ -576,6 +595,12 @@ func TestLogsTabFilterAndClear(t *testing.T) {
 		t.Fatal("expected both log entries visible")
 	}
 
+	// Hovering a log entry must show full untruncated message + attrs in tooltip.
+	hoverControl(t, driver, "日志详情:0")
+	if got := activeTooltipText(driver); !strings.Contains(got, "上传超时异常") || !strings.Contains(got, "eletricDoc/scanCode") || !strings.Contains(got, "exceeded") {
+		t.Fatalf("expected full log tooltip on hover, got %q", got)
+	}
+
 	// Filter to ERROR level via segmented choice control.
 	clickControl(t, driver, "ERROR")
 	if hasLabel(driver, "扫描任务启动") || !hasLabel(driver, "上传超时异常") {
@@ -585,6 +610,9 @@ func TestLogsTabFilterAndClear(t *testing.T) {
 	clickControl(t, driver, "清空视图")
 	if hasLabel(driver, "上传超时异常") || !hasLabel(driver, "实时日志 (0 条)") {
 		t.Fatal("expected log view cleared")
+	}
+	if hasLabel(driver, "已清空当前日志视图") || hasLabel(driver, "关闭提示") {
+		t.Fatal("expected no informational banner after clearing log view")
 	}
 }
 

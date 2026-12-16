@@ -21,8 +21,8 @@ func TestLoadCreatesDefaultAndRoundTrips(t *testing.T) {
 	if _, err := os.Stat(cfgPath); err != nil {
 		t.Fatalf("expected config file created on disk: %v", err)
 	}
-	if cfg.Listen.PollIntervalMS != 5000 || cfg.HTTP.Port != 51706 {
-		t.Fatalf("unexpected defaults: poll=%d port=%d", cfg.Listen.PollIntervalMS, cfg.HTTP.Port)
+	if cfg.Listen.PollIntervalMS != 1000 || cfg.Worker.Concurrency != 6 || cfg.HTTP.Port != 51706 {
+		t.Fatalf("unexpected defaults: poll=%d concurrency=%d port=%d", cfg.Listen.PollIntervalMS, cfg.Worker.Concurrency, cfg.HTTP.Port)
 	}
 	if cfg.Listen.UploadPort != DefaultUploadPort || cfg.Listen.UploadPath != DefaultUploadPath {
 		t.Fatalf("unexpected upload defaults: port=%d path=%q", cfg.Listen.UploadPort, cfg.Listen.UploadPath)

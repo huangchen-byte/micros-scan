@@ -127,6 +127,12 @@ func (m *Model) setBanner(msg string, isErr bool) {
 	}
 }
 
+func (m *Model) clearErrorBanner() {
+	if m.bannerIsErr {
+		m.setBanner("", false)
+	}
+}
+
 // TitlebarHeight is the logical height of the integrated custom titlebar strip.
 const TitlebarHeight float32 = 44
 

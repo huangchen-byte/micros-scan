@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
 	"micros-scan/internal/logging"
@@ -45,7 +46,7 @@ func (m *Model) renderLogsView() {
 			func() {
 				if ui.Button("清空视图").Outline().Clicked() {
 					m.deps.LogBuffer.Clear()
-					m.setBanner("已清空当前日志视图", false)
+					m.clearErrorBanner()
 				}
 				if ui.Button("打开日志目录").Outline().Clicked() {
 					if err := m.deps.Platform.OpenFolder(m.deps.Config.Logging.Dir); err != nil {
@@ -89,7 +90,7 @@ func (m *Model) renderLogsView() {
 							ui.Divider()
 						}
 						first = false
-						renderLogLine(item.entry)
+						renderLogLine(item.idx, item.entry)
 					})
 				})
 			},
@@ -97,24 +98,36 @@ func (m *Model) renderLogsView() {
 	})
 }
 
-func renderLogLine(e logging.Entry) {
+func renderLogLine(idx int, e logging.Entry) {
 	ui.Row().FillWidth().PadX(settingRowPadX).PadY(10).Items(ui.Center).Gap(10).Children(func() {
-		ui.Text(e.Time.Format("15:04:05.000")).FontSize(settingDescFontSize).Muted()
+		ts := e.Time.Format("15:04:05.000")
+		ui.Text(ts).FontSize(settingDescFontSize).Muted()
+		levelText := "DEBUG"
 		switch {
 		case e.Level >= slog.LevelError:
-			ui.Badge("ERROR").Danger()
+			levelText = "ERROR"
+			ui.Badge(levelText).Danger()
 		case e.Level >= slog.LevelWarn:
-			ui.Badge("WARN").Secondary()
+			levelText = "WARN"
+			ui.Badge(levelText).Secondary()
 		case e.Level >= slog.LevelInfo:
-			ui.Badge("INFO").Primary()
+			levelText = "INFO"
+			ui.Badge(levelText).Primary()
 		default:
-			ui.Badge("DEBUG").Secondary()
+			ui.Badge(levelText).Secondary()
 		}
 		ui.Text("[" + e.TraceID + "]").FontSize(settingDescFontSize).Muted()
 		msg := e.Message
 		if e.Attrs != "" {
 			msg += " | " + e.Attrs
 		}
-		ui.Text(msg).FontSize(settingDescFontSize).Grow(1).Basis(0).Ellipsis()
+		fullTooltip := fmt.Sprintf("%s [%s] [%s] %s", ts, levelText, e.TraceID, msg)
+		ui.Text(msg).
+			FontSize(settingDescFontSize).
+			Grow(1).
+			Basis(0).
+			Ellipsis().
+			HitWith(ui.ID(), fmt.Sprintf("日志详情:%d", idx), gfx.HitOptions{SkipFocus: true}).
+			Tooltip(fullTooltip)
 	})
 }

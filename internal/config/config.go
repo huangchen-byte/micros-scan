@@ -156,7 +156,7 @@ func Default() *Config {
 			UploadPath:          DefaultUploadPath,
 			ReadPath:            filepath.Join(dataDir, "scanImg"),
 			BackPath:            filepath.Join(dataDir, "backImg"),
-			PollIntervalMS:      5000,
+			PollIntervalMS:      1000,
 			ScanExistingOnStart: true,
 			StableCheckDelayMS:  300,
 			StableCheckRetries:  10,
@@ -189,7 +189,7 @@ func Default() *Config {
 			},
 		},
 		Worker: WorkerConfig{
-			Concurrency:     2,
+			Concurrency:     6,
 			QueueSize:       200,
 			ShutdownWaitSec: 30,
 		},

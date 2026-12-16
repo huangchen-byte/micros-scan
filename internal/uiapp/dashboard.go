@@ -28,7 +28,7 @@ func (m *Model) renderDashboard() {
 				if running {
 					if ui.Button("停止监控").Danger().Clicked() {
 						m.deps.Manager.Stop()
-						m.setBanner("已停止目录监听", false)
+						m.clearErrorBanner()
 					}
 				} else {
 					if ui.Button("开始监控").Primary().Clicked() {
@@ -37,7 +37,7 @@ func (m *Model) renderDashboard() {
 						} else if err := m.deps.Manager.Start(context.Background()); err != nil {
 							m.setBanner("启动监控失败: "+err.Error(), true)
 						} else {
-							m.setBanner("已启动目录监听", false)
+							m.clearErrorBanner()
 						}
 					}
 				}
@@ -164,25 +164,33 @@ func (m *Model) renderRecordRow(r service.TaskRecord) {
 			ui.Badge("识别异常").Danger()
 		}
 
-		ui.Column().Grow(1).Basis(0).Gap(2).Children(func() {
-			title := fmt.Sprintf("%s  |  %s  |  %dms", r.Timestamp.Format("15:04:05"), r.FileName, r.DurationMS)
-			ui.Text(title).FontSize(13).Weight(gfx.WeightSemibold).Ellipsis()
-			detail := fmt.Sprintf("TID:%s", r.TraceID)
-			if r.RecognizedCode != "" {
-				detail += fmt.Sprintf(" | 结果: %s (%s)", r.RecognizedCode, r.Engine)
-			}
-			if r.ErrorMsg != "" {
-				detail += " | " + r.ErrorMsg
-			}
-			ui.Text(detail).FontSize(settingDescFontSize).Muted().Ellipsis()
-		})
+		title := fmt.Sprintf("%s  |  %s  |  %dms", r.Timestamp.Format("15:04:05"), r.FileName, r.DurationMS)
+		detail := fmt.Sprintf("TID:%s", r.TraceID)
+		if r.RecognizedCode != "" {
+			detail += fmt.Sprintf(" | 结果: %s (%s)", r.RecognizedCode, r.Engine)
+		}
+		if r.ErrorMsg != "" {
+			detail += " | " + r.ErrorMsg
+		}
+		fullTooltip := title + "\n" + detail
+
+		ui.Column().
+			Grow(1).
+			Basis(0).
+			Gap(2).
+			HitWith(ui.ID(), "处理记录:"+r.ID, gfx.HitOptions{SkipFocus: true}).
+			Tooltip(fullTooltip).
+			Children(func() {
+				ui.Text(title).FontSize(13).Weight(gfx.WeightSemibold).Ellipsis()
+				ui.Text(detail).FontSize(settingDescFontSize).Muted().Ellipsis()
+			})
 
 		if r.Status != service.StatusSuccess && r.ArchivePath != "" {
 			if ui.Button("重试").Outline().Small().Clicked() {
 				if err := m.deps.Manager.RetryRecord(r.ID); err != nil {
 					m.setBanner("重试任务失败: "+err.Error(), true)
 				} else {
-					m.setBanner("已重新提交任务: "+r.FileName, false)
+					m.clearErrorBanner()
 				}
 			}
 		}

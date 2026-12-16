@@ -355,7 +355,7 @@ func (m *Model) renderSettingsView() {
 		if settingNumberRow(
 			settingRowMeta{
 				Title:       "轮询间隔 (ms)",
-				Description: "目录扫描周期，范围 100 至 600000 ms，默认 5000 ms。",
+				Description: "目录扫描周期，范围 100 至 600000 ms，默认 1000 ms。",
 			},
 			m.settings.numPollIntervalMS,
 			&m.settings.pollIntervalMS,
@@ -451,7 +451,7 @@ func (m *Model) renderSettingsView() {
 		if settingNumberRow(
 			settingRowMeta{
 				Title:       "并发 Worker 数",
-				Description: "同时处理的图片数，建议不超过 CPU 核数，范围 1 至 64，默认 2。",
+				Description: "同时处理的图片数，建议不超过 CPU 核数，范围 1 至 64，默认 6。",
 			},
 			m.settings.numConcurrency,
 			&m.settings.concurrency,

@@ -94,7 +94,7 @@ func (m *Model) renderDebugView() {
 						if err := m.deps.HTTP.Stop(context.Background()); err != nil {
 							m.setBanner("停止 HTTP 服务失败: "+err.Error(), true)
 						} else {
-							m.setBanner("已停止本地 HTTP 调试服务", false)
+							m.clearErrorBanner()
 						}
 					}
 				} else {
@@ -104,7 +104,7 @@ func (m *Model) renderDebugView() {
 						} else if err := m.deps.HTTP.Start(m.deps.Config.HTTP); err != nil {
 							m.setBanner("启动 HTTP 服务失败: "+err.Error(), true)
 						} else {
-							m.setBanner("已启动本地 HTTP 调试服务: "+m.deps.HTTP.Addr(), false)
+							m.clearErrorBanner()
 						}
 					}
 				}
