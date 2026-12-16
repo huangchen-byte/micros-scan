@@ -96,7 +96,7 @@ func defaultExeDir() string {
 			if runtime.GOOS == "windows" {
 				check = strings.ToLower(check)
 			}
-			if check != "." && check != ".." && !strings.HasPrefix(check, ".."+string(filepath.Separator)) {
+			if check == ".." || strings.HasPrefix(check, ".."+string(filepath.Separator)) {
 				return exeDir
 			}
 		} else {

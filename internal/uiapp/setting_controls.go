@@ -29,7 +29,34 @@ const (
 type settingRowMeta struct {
 	Title       string
 	Description string
+	Tooltip     string
 	Required    bool
+}
+
+// settingHelpIcon is a circled question-mark vector glyph (24x24 Lucide style)
+// used for hover-only setting descriptions.
+var settingHelpIcon = gfx.Icon{
+	ViewBox: 24,
+	Stroke:  2,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		// Outer circle (cx=12, cy=12, r=10, k=0.5523)
+		gfx.MoveTo(22, 12),
+		gfx.CubicTo(22, 17.523, 17.523, 22, 12, 22),
+		gfx.CubicTo(6.477, 22, 2, 17.523, 2, 12),
+		gfx.CubicTo(2, 6.477, 6.477, 2, 12, 2),
+		gfx.CubicTo(17.523, 2, 22, 6.477, 22, 12),
+		gfx.ClosePath(),
+		// Question mark curve and stem
+		gfx.MoveTo(9.2, 9.0),
+		gfx.CubicTo(9.2, 7.5, 10.4, 6.8, 12.0, 6.8),
+		gfx.CubicTo(13.6, 6.8, 14.8, 7.8, 14.8, 9.3),
+		gfx.CubicTo(14.8, 11.1, 12.0, 11.5, 12.0, 13.2),
+		// Question mark dot
+		gfx.MoveTo(12.0, 17.0),
+		gfx.LineTo(12.01, 17.0),
+	},
 }
 
 // settingPathOptions configures a read-only path display + picker button row.
@@ -129,10 +156,20 @@ func settingBlockRow(meta settingRowMeta, body func()) {
 
 func renderSettingCopy(meta settingRowMeta) {
 	ui.Column().Grow(1).Basis(0).Gap(3).Children(func() {
-		ui.Row().FillWidth().Items(ui.Center).Gap(3).Children(func() {
+		ui.Row().FillWidth().Items(ui.Center).Gap(4).Children(func() {
 			ui.Text(meta.Title).FontSize(settingTitleFontSize).Weight(gfx.WeightSemibold)
 			if meta.Required {
 				ui.Text("*").FontSize(settingTitleFontSize).Color(ui.PageTheme().Danger).Bold()
+			}
+			if meta.Tooltip != "" {
+				ui.Icon(settingHelpIcon).
+					Size(15, 15).
+					Muted().
+					HitWith(ui.ID(), meta.Title+"说明", gfx.HitOptions{SkipFocus: true}).
+					HitOutset(4, 4, 4, 4).
+					Hover(ui.Look{}.Color(ui.PageTheme().Foreground)).
+					Tooltip(meta.Tooltip).
+					TooltipOn(ui.TooltipRight)
 			}
 		})
 		if meta.Description != "" {

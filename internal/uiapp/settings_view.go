@@ -278,9 +278,9 @@ func (m *Model) renderSettingsView() {
 			func() {
 				settingPathRow(
 					settingRowMeta{
-						Title:       "监听目录",
-						Description: "扫描仪落盘图片的监控目录（listen.read_path），默认在程序同级目录新建 scanImg。",
-						Required:    true,
+						Title:    "监听目录",
+						Tooltip:  "扫描仪落盘图片的监控目录（listen.read_path），默认在程序同级目录新建 scanImg。",
+						Required: true,
 					},
 					m.settings.readPath,
 					settingPathOptions{
@@ -296,8 +296,8 @@ func (m *Model) renderSettingsView() {
 			func() {
 				settingPathRow(
 					settingRowMeta{
-						Title:       "备份目录",
-						Description: "处理后按结果加前缀归档（upload_success_ / upload_failed_ / error_）；留空则直接删除原文件。",
+						Title:   "备份目录",
+						Tooltip: "处理后按结果加前缀归档（upload_success_ / upload_failed_ / error_）；留空则直接删除原文件。",
 					},
 					m.settings.backPath,
 					settingPathOptions{
@@ -332,13 +332,13 @@ func (m *Model) renderSettingsView() {
 							})
 							ui.Row().Width(136).Items(ui.Center).Gap(6).Children(func() {
 								ui.Text("端口").FontSize(12).Muted()
-								if ui.TextField(&m.settings.uploadPort, "远程上传端口", "9099").Grow(1).Changed() {
+								if ui.TextField(&m.settings.uploadPort, "远程上传端口", strconv.Itoa(config.DefaultUploadPort)).Grow(1).Changed() {
 									changed = true
 								}
 							})
 							ui.Row().Grow(3).Basis(0).Items(ui.Center).Gap(6).Children(func() {
 								ui.Text("路径").FontSize(12).Muted()
-								if ui.TextField(&m.settings.uploadPath, "远程上传路径", "/api/micros-biz-file/eletricDoc/scanCode").Grow(1).Changed() {
+								if ui.TextField(&m.settings.uploadPath, "远程上传路径", config.DefaultUploadPath).Grow(1).Changed() {
 									changed = true
 								}
 							})
@@ -664,12 +664,8 @@ func (m *Model) saveSettings(resetDefault bool) {
 	}
 	if m.deps.Manager != nil {
 		m.deps.Manager.UpdateConfig(next)
-		if m.deps.Manager.Running() {
-			if resetDefault {
-				m.setBanner("已恢复默认参数并保存；监听目录或并发线程调整将在下次重启监控后生效", false)
-			} else {
-				m.setBanner("配置已自动保存；监听目录或并发线程调整将在下次重启监控后生效", false)
-			}
+		if m.deps.Manager.Running() && resetDefault {
+			m.setBanner("已恢复默认参数并保存；监听目录或并发线程调整将在下次重启监控后生效", false)
 			return
 		}
 	}
@@ -677,5 +673,7 @@ func (m *Model) saveSettings(resetDefault bool) {
 		m.setBanner("已恢复默认参数并保存至 "+m.deps.ConfigPath, false)
 		return
 	}
-	m.setBanner("配置已自动保存至 "+m.deps.ConfigPath, false)
+	if m.bannerIsErr {
+		m.setBanner("", false)
+	}
 }

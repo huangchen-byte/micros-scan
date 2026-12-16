@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"log/slog"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"unsafe"
@@ -77,24 +78,52 @@ func NewRecognizer(opts Options) *Recognizer {
 	handles := make([]uintptr, 0, poolSize)
 	errBuf := make([]byte, 1024)
 
-	for i := 0; i < poolSize; i++ {
+	createOne := func(paths [4]string) (uintptr, string) {
+		for idx := range errBuf {
+			errBuf[idx] = 0
+		}
 		h := api.create(
-			modelPaths[0],
-			modelPaths[1],
-			modelPaths[2],
-			modelPaths[3],
+			paths[0],
+			paths[1],
+			paths[2],
+			paths[3],
 			&errBuf[0],
 			int32(len(errBuf)),
 		)
+		if h != 0 {
+			return h, ""
+		}
+		msg := cErrToGo(errBuf)
+		if msg == "" {
+			msg = "wqr_create 返回空句柄"
+		}
+		return 0, msg
+	}
+
+	activePaths := resolveShortASCIIModelPaths(modelPaths)
+	stagedFallbackTried := false
+
+	for i := 0; i < poolSize; i++ {
+		h, msg := createOne(activePaths)
+		if h == 0 && i == 0 && !stagedFallbackTried && needsASCIIModelPathFallback(activePaths) {
+			stagedFallbackTried = true
+			if stagedPaths, ok, stageErr := stageASCIIFallbackModelPaths(modelPaths); stageErr != nil {
+				opts.Logger.Warn("准备纯 ASCII 模型回退目录失败", slog.Any("error", stageErr))
+			} else if ok {
+				if hRetry, msgRetry := createOne(stagedPaths); hRetry != 0 {
+					h = hRetry
+					activePaths = stagedPaths
+					opts.Logger.Info("已启用纯 ASCII 模型回退路径加载 WeChatQRCode", slog.String("dir", filepath.Dir(stagedPaths[0])))
+				} else {
+					msg = msgRetry
+				}
+			}
+		}
 		if h == 0 {
 			for _, created := range handles {
 				api.destroy(created)
 			}
 			api.close()
-			msg := cErrToGo(errBuf)
-			if msg == "" {
-				msg = "wqr_create 返回空句柄"
-			}
 			rec.statusMsg = fmt.Sprintf("创建 WeChatQRCode 实例失败: %s", msg)
 			opts.Logger.Error("创建 WeChatQRCode 检测器失败", slog.String("error", msg))
 			return rec

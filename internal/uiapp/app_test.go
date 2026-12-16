@@ -192,6 +192,30 @@ func hasText(driver *app.Driver, want string) bool {
 	return strings.Contains(all.String(), want)
 }
 
+func hoverControl(t *testing.T, driver *app.Driver, label string) {
+	t.Helper()
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.Label == label {
+			b := hit.Bounds
+			if err := driver.Move(b.X+b.Width/2, b.Y+b.Height/2); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+	}
+	t.Fatalf("no hit with label %q on screen", label)
+}
+
+func activeTooltipText(driver *app.Driver) string {
+	var all strings.Builder
+	for _, label := range driver.Snapshot().Labels {
+		if label.Layer == ui.TooltipLayer {
+			all.WriteString(label.Value)
+		}
+	}
+	return all.String()
+}
+
 func createSampleBarcodePNG(t *testing.T, path, code string) {
 	t.Helper()
 	enc := oned.NewCode128Writer()
@@ -341,10 +365,30 @@ func TestSettingsTabSaveValidationAndPersistence(t *testing.T) {
 	if !hasLabel(driver, "恢复默认参数") {
 		t.Fatal("expected 恢复默认参数 button visible")
 	}
-	for _, want := range []string{"监听目录", "备份目录", "远程上传地址", "扫描仪落盘图片的监控目录"} {
+	for _, want := range []string{"监听目录", "备份目录", "远程上传地址"} {
 		if !hasText(driver, want) {
-			t.Fatalf("expected visible settings label/help %q", want)
+			t.Fatalf("expected visible settings label %q", want)
 		}
+	}
+	// Detailed descriptions for 监听目录 and 备份目录 must be hidden behind '?' icons until hovered.
+	for _, hoverOnly := range []string{"扫描仪落盘图片的监控目录", "处理后按结果加前缀归档"} {
+		if hasText(driver, hoverOnly) || strings.Contains(activeTooltipText(driver), hoverOnly) {
+			t.Fatalf("expected %q hidden before hovering help icon", hoverOnly)
+		}
+	}
+	hoverControl(t, driver, "监听目录说明")
+	if got := activeTooltipText(driver); !strings.Contains(got, "扫描仪落盘图片的监控目录") {
+		t.Fatalf("expected 监听目录 tooltip on hover, got %q", got)
+	}
+	hoverControl(t, driver, "备份目录说明")
+	if got := activeTooltipText(driver); !strings.Contains(got, "处理后按结果加前缀归档") {
+		t.Fatalf("expected 备份目录 tooltip on hover, got %q", got)
+	}
+	if err := driver.Move(5, 5); err != nil {
+		t.Fatal(err)
+	}
+	if got := activeTooltipText(driver); got != "" {
+		t.Fatalf("expected tooltip dismissed after pointer leaves help icon, got %q", got)
 	}
 	for _, hidden := range []string{"二维码识别引擎", "浏览模型目录", "原生桥接库路径", "一维条码兜底", "裁剪起点 X", "支持条码格式"} {
 		if hasText(driver, hidden) {
@@ -366,6 +410,9 @@ func TestSettingsTabSaveValidationAndPersistence(t *testing.T) {
 	}
 	if !hasText(driver, scanDir) {
 		t.Fatalf("expected full read-only listen dir path %q rendered on screen", scanDir)
+	}
+	if hasLabel(driver, "配置已自动保存") || hasLabel(driver, "关闭提示") {
+		t.Fatal("expected no auto-save banner after editing settings")
 	}
 
 	clickControlNth(t, driver, "选择", 1)
@@ -391,21 +438,17 @@ func TestSettingsTabSaveValidationAndPersistence(t *testing.T) {
 		t.Fatalf("expected poll_interval_ms stepped from 5000 to 5500, got %d", mon.updatedCfg.Listen.PollIntervalMS)
 	}
 
-	// Edit 3-segment upload URL fields and verify instant auto-save & concatenation.
+	// Verify default port (9099) and path (/api/micros-biz-file/eletricDoc/scanCode) are pre-filled;
+	// typing only the remote upload IP immediately assembles and persists the full URL.
+	if m.settings.uploadPort != "9099" || m.settings.uploadPath != config.DefaultUploadPath {
+		t.Fatalf("expected default upload port=9099 and path=%q pre-filled, got port=%q path=%q", config.DefaultUploadPath, m.settings.uploadPort, m.settings.uploadPath)
+	}
 	clickControl(t, driver, "远程上传 IP")
 	if err := driver.Type("192.168.1.10"); err != nil {
 		t.Fatal(err)
 	}
-	clickControl(t, driver, "远程上传端口")
-	if err := driver.Type("9099"); err != nil {
-		t.Fatal(err)
-	}
-	clickControl(t, driver, "远程上传路径")
-	if err := driver.Type("/api/scan"); err != nil {
-		t.Fatal(err)
-	}
 
-	wantURL := "http://192.168.1.10:9099/api/scan"
+	wantURL := "http://192.168.1.10:9099/api/micros-biz-file/eletricDoc/scanCode"
 	if mon.updatedCfg.Listen.EffectiveUploadURL() != wantURL {
 		t.Fatalf("expected assembled upload URL %q, got %q", wantURL, mon.updatedCfg.Listen.EffectiveUploadURL())
 	}
@@ -413,7 +456,7 @@ func TestSettingsTabSaveValidationAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reload saved config failed: %v", err)
 	}
-	if reloaded.Listen.UploadHost != "192.168.1.10" || reloaded.Listen.UploadPort != 9099 || reloaded.Listen.UploadPath != "/api/scan" || reloaded.Listen.UploadURL != wantURL {
+	if reloaded.Listen.UploadHost != "192.168.1.10" || reloaded.Listen.UploadPort != config.DefaultUploadPort || reloaded.Listen.UploadPath != config.DefaultUploadPath || reloaded.Listen.UploadURL != wantURL {
 		t.Fatalf("unexpected persisted 3-segment upload config: %+v", reloaded.Listen)
 	}
 	if reloaded.Barcode.X != 123 || reloaded.QRCode.ModelDir != cfg.QRCode.ModelDir {
@@ -442,6 +485,9 @@ func TestSettingsTabSaveValidationAndPersistence(t *testing.T) {
 	if mon.updatedCfg.Listen.ReadPath != def.Listen.ReadPath || mon.updatedCfg.Listen.BackPath != def.Listen.BackPath || mon.updatedCfg.Barcode.X != def.Barcode.X {
 		t.Fatalf("expected defaults restored, got read=%q back=%q barcode.x=%d", mon.updatedCfg.Listen.ReadPath, mon.updatedCfg.Listen.BackPath, mon.updatedCfg.Barcode.X)
 	}
+	if mon.updatedCfg.Listen.UploadPort != config.DefaultUploadPort || mon.updatedCfg.Listen.UploadPath != config.DefaultUploadPath || mon.updatedCfg.Listen.UploadHost != "" {
+		t.Fatalf("expected default upload port/path restored, got host=%q port=%d path=%q", mon.updatedCfg.Listen.UploadHost, mon.updatedCfg.Listen.UploadPort, mon.updatedCfg.Listen.UploadPath)
+	}
 	if !hasLabel(driver, "已恢复默认参数并保存至") {
 		t.Fatal("expected reset-to-defaults auto-save confirmation banner")
 	}
@@ -458,6 +504,9 @@ func TestSettingsTabSaveValidationAndPersistence(t *testing.T) {
 	clickControl(t, driver, "启动应用时自动开始监控")
 	if mon.updatedCfg.App.AutoStartMonitor != false {
 		t.Fatalf("expected app.auto_start_monitor toggled to false via switch, got %v", mon.updatedCfg.App.AutoStartMonitor)
+	}
+	if hasLabel(driver, "配置已自动保存") {
+		t.Fatal("expected no auto-save banner after toggling settings switch")
 	}
 	if !hasLabel(driver, "model落盘路径："+def.QRCode.ModelDir) {
 		t.Fatalf("expected bottom read-only model path label %q", "model落盘路径："+def.QRCode.ModelDir)
@@ -500,5 +549,60 @@ func TestLogsTabFilterAndClear(t *testing.T) {
 	clickControl(t, driver, "清空视图")
 	if hasLabel(driver, "上传超时异常") || !hasLabel(driver, "实时日志 (0 条)") {
 		t.Fatal("expected log view cleared")
+	}
+}
+
+func TestCustomTitlebarLayoutAndWindowControls(t *testing.T) {
+	m := NewModel(Deps{
+		Config:  config.Default(),
+		Manager: &fakeMonitor{},
+	})
+	page := ui.NewPage(ui.PageConfig{View: m.Page})
+	driver, err := app.NewDriver(desktop.Configure(page, app.Config{
+		Title:          "Micros Scan",
+		Width:          1040,
+		Height:         700,
+		WindowMode:     app.WindowCustomTitlebar,
+		TitlebarHeight: TitlebarHeight,
+		WindowControls: WindowControlsStyle,
+	}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(driver.Close)
+
+	snap := driver.Snapshot()
+	if !hasText(driver, "Micros Scan") {
+		t.Fatal("expected app title rendered in custom titlebar")
+	}
+	if !hasLabel(driver, "监控已停止") {
+		t.Fatal("expected header status badge rendered in custom titlebar")
+	}
+
+	foundControls := map[string]bool{}
+	var minControlX float32 = 1040
+	for _, hit := range snap.Hits {
+		switch hit.Label {
+		case "最小化", "最大化", "关闭":
+			foundControls[hit.Label] = true
+			if hit.Bounds.Y != 0 || hit.Bounds.Height != TitlebarHeight {
+				t.Fatalf("expected window control %q aligned to top strip [0, %v], got %+v", hit.Label, TitlebarHeight, hit.Bounds)
+			}
+			if hit.Bounds.X < minControlX {
+				minControlX = hit.Bounds.X
+			}
+		}
+	}
+	for _, want := range []string{"最小化", "最大化", "关闭"} {
+		if !foundControls[want] {
+			t.Fatalf("expected Viva custom titlebar control %q in hits", want)
+		}
+	}
+	for _, label := range snap.Labels {
+		if strings.Contains(label.Value, "HTTP 调试关闭") {
+			if label.Bounds.X+label.Bounds.Width > minControlX {
+				t.Fatalf("expected header badge %q clear of window controls (badge right=%v, controls left=%v)", label.Value, label.Bounds.X+label.Bounds.Width, minControlX)
+			}
+		}
 	}
 }

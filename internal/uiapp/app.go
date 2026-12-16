@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
 	"micros-scan/internal/config"
@@ -125,6 +127,25 @@ func (m *Model) setBanner(msg string, isErr bool) {
 	}
 }
 
+// TitlebarHeight is the logical height of the integrated custom titlebar strip.
+const TitlebarHeight float32 = 44
+
+// WindowControlsStyle returns the Viva-drawn minimize/maximize/close button style
+// matched to the default light theme with Chinese accessibility labels.
+func WindowControlsStyle() app.WindowControlsStyle {
+	theme := gfx.LightTheme()
+	fg := theme.Foreground
+	return app.WindowControlsStyle{
+		Foreground: fg,
+		Hover:      gfx.Color{Red: fg.Red, Green: fg.Green, Blue: fg.Blue, Alpha: 0.08},
+		Pressed:    gfx.Color{Red: fg.Red, Green: fg.Green, Blue: fg.Blue, Alpha: 0.14},
+		Minimize:   "最小化",
+		Maximize:   "最大化",
+		Restore:    "还原",
+		CloseName:  "关闭",
+	}
+}
+
 // Page renders the root Micros Scan UI on every Viva paint pass.
 func (m *Model) Page() {
 	if m.deps.OnInvalidate == nil {
@@ -149,46 +170,58 @@ func (m *Model) Page() {
 		}
 	}
 
-	ui.Column().Fill().Pad(16).Gap(12).Children(func() {
-		// Top header with title, status badges, and navigation tabs.
-		ui.Row().FillWidth().Items(ui.Center).Gap(10).Children(func() {
-			ui.Column().Gap(2).Children(func() {
-				ui.Text("Micros Scan").FontSize(20).Bold()
-				ui.Text(fmt.Sprintf("配置文件: %s", m.deps.ConfigPath)).FontSize(11).Muted()
-			})
-			ui.Spacer()
-			m.renderHeaderBadges()
-		})
+	leading, trailing := ui.TitlebarInsets()
 
-		ui.Tabs(&m.activeTab, tabs, tabLabel)
-
-		if m.bannerText != "" {
-			bg := theme.Muted
-			fg := theme.Foreground
-			if m.bannerIsErr {
-				fg = theme.Danger
-			}
-			ui.Row().FillWidth().Pad(8).Radius(theme.Metrics.RadiusControl).Background(bg).Items(ui.Center).Gap(8).Children(func() {
-				ui.Text(m.bannerText).Color(fg).Grow(1)
-				if ui.Button("关闭提示").Ghost().Small().Clicked() {
-					m.bannerText = ""
-				}
+	ui.Column().Fill().Children(func() {
+		// Integrated custom titlebar strip: draggable across empty space, aligned with native/Viva window controls.
+		ui.Row().FillWidth().Height(TitlebarHeight).
+			PadLeft(16 + leading).PadRight(12 + trailing).
+			Background(theme.Background).
+			Items(ui.Center).Gap(10).
+			MovesWindow().
+			Children(func() {
+				ui.Text("Micros Scan").FontSize(15).Weight(gfx.WeightSemibold)
+				ui.Spacer()
+				m.renderHeaderBadges()
 			})
-		}
 
 		ui.Divider()
 
-		ui.Scroll().Fill().Children(func() {
-			switch m.activeTab {
-			case TabDashboard:
-				m.renderDashboard()
-			case TabDebug:
-				m.renderDebugView()
-			case TabSettings:
-				m.renderSettingsView()
-			case TabLogs:
-				m.renderLogsView()
+		ui.Column().Fill().PadX(16).PadTop(12).PadBottom(16).Gap(12).Children(func() {
+			ui.Row().FillWidth().Items(ui.Center).Gap(12).Children(func() {
+				ui.Tabs(&m.activeTab, tabs, tabLabel)
+				ui.Spacer()
+				ui.Text(fmt.Sprintf("配置文件: %s", m.deps.ConfigPath)).FontSize(11).Muted()
+			})
+
+			if m.bannerText != "" {
+				bg := theme.Muted
+				fg := theme.Foreground
+				if m.bannerIsErr {
+					fg = theme.Danger
+				}
+				ui.Row().FillWidth().Pad(8).Radius(theme.Metrics.RadiusControl).Background(bg).Items(ui.Center).Gap(8).Children(func() {
+					ui.Text(m.bannerText).Color(fg).Grow(1)
+					if ui.Button("关闭提示").Ghost().Small().Clicked() {
+						m.bannerText = ""
+					}
+				})
 			}
+
+			ui.Divider()
+
+			ui.Scroll().Fill().Children(func() {
+				switch m.activeTab {
+				case TabDashboard:
+					m.renderDashboard()
+				case TabDebug:
+					m.renderDebugView()
+				case TabSettings:
+					m.renderSettingsView()
+				case TabLogs:
+					m.renderLogsView()
+				}
+			})
 		})
 	})
 }

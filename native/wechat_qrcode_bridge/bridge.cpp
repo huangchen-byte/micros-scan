@@ -10,6 +10,16 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 struct WQRHandle {
     cv::Ptr<cv::wechat_qrcode::WeChatQRCode> detector;
 };
@@ -64,6 +74,107 @@ bool extract_points(const cv::Mat& corners, float out_pts[8]) {
     return true;
 }
 
+#ifdef _WIN32
+std::wstring strip_win32_long_prefix(const std::wstring& path) {
+    if (path.size() >= 8 &&
+        path.compare(0, 4, L"\\\\?\\") == 0 &&
+        (path[4] == L'U' || path[4] == L'u') &&
+        (path[5] == L'N' || path[5] == L'n') &&
+        (path[6] == L'C' || path[6] == L'c') &&
+        path[7] == L'\\') {
+        return L"\\\\" + path.substr(8);
+    }
+    if (path.size() >= 4 && path.compare(0, 4, L"\\\\?\\") == 0) {
+        return path.substr(4);
+    }
+    return path;
+}
+
+std::wstring add_win32_long_prefix(const std::wstring& path) {
+    if (path.compare(0, 4, L"\\\\?\\") == 0 || path.compare(0, 4, L"\\\\.\\") == 0) {
+        return path;
+    }
+    if (path.size() >= 2 && path[0] == L'\\' && path[1] == L'\\') {
+        return L"\\\\?\\UNC\\" + path.substr(2);
+    }
+    if (path.size() >= 3 && path[1] == L':' && (path[2] == L'\\' || path[2] == L'/')) {
+        return L"\\\\?\\" + path;
+    }
+    return path;
+}
+
+bool try_wide_to_opencv_acp(const std::wstring& raw_wpath, std::string& out_acp) {
+    const std::wstring wpath = strip_win32_long_prefix(raw_wpath);
+    if (wpath.empty()) {
+        return false;
+    }
+
+    const UINT acp = ::GetACP();
+    const DWORD flags = (acp == CP_UTF8) ? 0 : WC_NO_BEST_FIT_CHARS;
+    BOOL used_default = FALSE;
+    BOOL* used_default_ptr = (acp == CP_UTF8) ? nullptr : &used_default;
+
+    const int needed = ::WideCharToMultiByte(
+        acp, flags, wpath.c_str(), -1, nullptr, 0, nullptr, used_default_ptr
+    );
+    if (needed <= 1 || used_default) {
+        return false;
+    }
+
+    std::vector<char> buf(static_cast<size_t>(needed), '\0');
+    used_default = FALSE;
+    const int written = ::WideCharToMultiByte(
+        acp, flags, wpath.c_str(), -1, buf.data(), needed, nullptr, used_default_ptr
+    );
+    if (written <= 1 || used_default) {
+        return false;
+    }
+
+    WIN32_FILE_ATTRIBUTE_DATA attrs;
+    if (!::GetFileAttributesExA(buf.data(), GetFileExInfoStandard, &attrs)) {
+        return false;
+    }
+    out_acp.assign(buf.data(), static_cast<size_t>(written - 1));
+    return true;
+}
+#endif
+
+std::string resolve_opencv_path(const char* utf8_path) {
+    if (!utf8_path || utf8_path[0] == '\0') {
+        return std::string();
+    }
+#ifdef _WIN32
+    const int wlen = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8_path, -1, nullptr, 0);
+    if (wlen <= 1) {
+        return std::string(utf8_path);
+    }
+    std::vector<wchar_t> wbuf(static_cast<size_t>(wlen), L'\0');
+    if (::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8_path, -1, wbuf.data(), wlen) <= 1) {
+        return std::string(utf8_path);
+    }
+    const std::wstring wpath(wbuf.data(), static_cast<size_t>(wlen - 1));
+
+    std::string resolved;
+    if (try_wide_to_opencv_acp(wpath, resolved)) {
+        return resolved;
+    }
+
+    const std::wstring long_wpath = add_win32_long_prefix(wpath);
+    const DWORD slen = ::GetShortPathNameW(long_wpath.c_str(), nullptr, 0);
+    if (slen > 1) {
+        std::vector<wchar_t> sbuf(static_cast<size_t>(slen), L'\0');
+        const DWORD copied = ::GetShortPathNameW(long_wpath.c_str(), sbuf.data(), slen);
+        if (copied > 0 && copied < slen) {
+            const std::wstring short_wpath(sbuf.data(), static_cast<size_t>(copied));
+            if (try_wide_to_opencv_acp(short_wpath, resolved)) {
+                return resolved;
+            }
+        }
+    }
+#endif
+    return std::string(utf8_path);
+}
+
 }  // namespace
 
 extern "C" {
@@ -83,10 +194,10 @@ WQR_API WQRHandle* wqr_create(
     }
     try {
         auto det = cv::makePtr<cv::wechat_qrcode::WeChatQRCode>(
-            std::string(detect_prototxt),
-            std::string(detect_caffemodel),
-            std::string(sr_prototxt),
-            std::string(sr_caffemodel)
+            resolve_opencv_path(detect_prototxt),
+            resolve_opencv_path(detect_caffemodel),
+            resolve_opencv_path(sr_prototxt),
+            resolve_opencv_path(sr_caffemodel)
         );
         auto* handle = new WQRHandle();
         handle->detector = det;

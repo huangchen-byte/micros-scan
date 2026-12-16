@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
 
@@ -196,12 +197,24 @@ func runDesktop(rt *runtimeStack) {
 			application.Quit()
 		}
 
+		lightBg := gfx.LightTheme().Background
 		var openErr error
 		win, openErr = desktop.OpenWindow(application, app.Config{
-			Title:       "Micros Scan",
-			Width:       1040,
-			Height:      700,
-			Invalidator: inv,
+			Title:          "Micros Scan",
+			Width:          1040,
+			Height:         700,
+			MinWidth:       760,
+			MinHeight:      520,
+			WindowMode:     app.WindowCustomTitlebar,
+			TitlebarHeight: uiapp.TitlebarHeight,
+			ClearColor: app.Color{
+				Red:   float64(lightBg.Red),
+				Green: float64(lightBg.Green),
+				Blue:  float64(lightBg.Blue),
+				Alpha: float64(lightBg.Alpha),
+			},
+			WindowControls: uiapp.WindowControlsStyle,
+			Invalidator:    inv,
 			OnCloseRequest: func(allow func()) {
 				rt.shutdownMu.Lock()
 				minTray := rt.cfg.App.MinimizeToTray

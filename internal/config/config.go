@@ -138,6 +138,12 @@ func DefaultDataDir() string {
 	return resolveBaseDir()
 }
 
+// Default remote upload endpoint port and path.
+const (
+	DefaultUploadPort = 9099
+	DefaultUploadPath = "/api/micros-biz-file/eletricDoc/scanCode"
+)
+
 // Default returns a Config populated with safe defaults.
 func Default() *Config {
 	dataDir := DefaultDataDir()
@@ -146,8 +152,8 @@ func Default() *Config {
 		Listen: ListenConfig{
 			UploadURL:           "",
 			UploadHost:          "",
-			UploadPort:          0,
-			UploadPath:          "",
+			UploadPort:          DefaultUploadPort,
+			UploadPath:          DefaultUploadPath,
 			ReadPath:            filepath.Join(dataDir, "scanImg"),
 			BackPath:            filepath.Join(dataDir, "backImg"),
 			PollIntervalMS:      5000,
@@ -386,7 +392,7 @@ func (l *ListenConfig) SyncUploadFields() error {
 		l.UploadURL = u
 		return nil
 	}
-	if l.UploadURL != "" && l.UploadPort == 0 && l.UploadPath == "" {
+	if l.UploadURL != "" {
 		h, p, pth, ok := SplitUploadURL(l.UploadURL)
 		if !ok {
 			return fmt.Errorf("listen.upload_url must be a valid http/https URL: %q", l.UploadURL)

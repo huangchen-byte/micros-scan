@@ -24,6 +24,9 @@ func TestLoadCreatesDefaultAndRoundTrips(t *testing.T) {
 	if cfg.Listen.PollIntervalMS != 5000 || cfg.HTTP.Port != 51706 {
 		t.Fatalf("unexpected defaults: poll=%d port=%d", cfg.Listen.PollIntervalMS, cfg.HTTP.Port)
 	}
+	if cfg.Listen.UploadPort != DefaultUploadPort || cfg.Listen.UploadPath != DefaultUploadPath {
+		t.Fatalf("unexpected upload defaults: port=%d path=%q", cfg.Listen.UploadPort, cfg.Listen.UploadPath)
+	}
 
 	cfg.Listen.ReadPath = filepath.Join(dir, "watch")
 	cfg.Listen.UploadURL = "http://127.0.0.1:8080/upload"
@@ -104,6 +107,10 @@ func TestValidateForMonitorRequiresReadPathAndURL(t *testing.T) {
 	cfg.Listen.ReadPath = "C:\\scan"
 	if err := cfg.ValidateForMonitor(); err == nil {
 		t.Fatal("expected error when upload_url / upload_host is empty")
+	}
+	cfg.Listen.UploadHost = "192.168.21.223"
+	if got := cfg.Listen.EffectiveUploadURL(); got != "http://192.168.21.223:9099/api/micros-biz-file/eletricDoc/scanCode" {
+		t.Fatalf("expected default port/path assembled URL, got %q", got)
 	}
 	cfg.Listen.UploadHost = "127.0.0.1"
 	cfg.Listen.UploadPort = 9000
