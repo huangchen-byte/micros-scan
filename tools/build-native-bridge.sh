@@ -59,6 +59,7 @@ if [ ! -f "$OPENCV_INSTALL/lib/cmake/opencv4/OpenCVConfig.cmake" ] && [ ! -f "$O
         -DWITH_JASPER=OFF \
         -DWITH_PNG=OFF \
         -DWITH_JPEG=OFF \
+        -DWITH_ADE=OFF \
         -DWITH_PROTOBUF=ON \
         -DBUILD_PROTOBUF=ON
 

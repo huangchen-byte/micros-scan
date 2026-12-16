@@ -52,7 +52,7 @@ if (-not (Get-ChildItem -Path $OpenCVInstall -Filter "OpenCVConfig.cmake" -Recur
         -DBUILD_SHARED_LIBS=OFF `
         -DBUILD_WITH_STATIC_CRT=ON `
         -DOPENCV_EXTRA_MODULES_PATH="$($ContribDir)\modules" `
-        -DBUILD_LIST=core,imgproc,dnn,objdetect,wechat_qrcode `
+        "-DBUILD_LIST=core,imgproc,dnn,objdetect,wechat_qrcode" `
         -DBUILD_TESTS=OFF `
         -DBUILD_PERF_TESTS=OFF `
         -DBUILD_EXAMPLES=OFF `
@@ -77,6 +77,7 @@ if (-not (Get-ChildItem -Path $OpenCVInstall -Filter "OpenCVConfig.cmake" -Recur
         -DWITH_JASPER=OFF `
         -DWITH_PNG=OFF `
         -DWITH_JPEG=OFF `
+        -DWITH_ADE=OFF `
         -DWITH_PROTOBUF=ON `
         -DBUILD_PROTOBUF=ON
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
