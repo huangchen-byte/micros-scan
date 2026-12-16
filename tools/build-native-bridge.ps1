@@ -45,41 +45,53 @@ if (-not (Get-ChildItem -Path $OpenCVInstall -Filter "OpenCVConfig.cmake" -Recur
     }
 
     Write-Host "== Configuring minimal static OpenCV ($CmakeArch)..."
-    & cmake -S $OpenCVDir -B $OpenCVBuild `
-        -A $CmakeArch `
-        -DCMAKE_BUILD_TYPE=Release `
-        -DCMAKE_INSTALL_PREFIX="$OpenCVInstall" `
-        -DBUILD_SHARED_LIBS=OFF `
-        -DBUILD_WITH_STATIC_CRT=ON `
-        -DOPENCV_EXTRA_MODULES_PATH="$($ContribDir)\modules" `
-        "-DBUILD_LIST=core,imgproc,dnn,objdetect,wechat_qrcode" `
-        -DBUILD_TESTS=OFF `
-        -DBUILD_PERF_TESTS=OFF `
-        -DBUILD_EXAMPLES=OFF `
-        -DBUILD_DOCS=OFF `
-        -DBUILD_JAVA=OFF `
-        -DBUILD_opencv_apps=OFF `
-        -DBUILD_opencv_python2=OFF `
-        -DBUILD_opencv_python3=OFF `
-        -DWITH_FFMPEG=OFF `
-        -DWITH_GTK=OFF `
-        -DWITH_QT=OFF `
-        -DWITH_CUDA=OFF `
-        -DWITH_OPENCL=OFF `
-        -DWITH_IPP=OFF `
-        -DWITH_ITT=OFF `
-        -DWITH_EIGEN=OFF `
-        -DWITH_LAPACK=OFF `
-        -DWITH_WEBP=OFF `
-        -DWITH_TIFF=OFF `
-        -DWITH_OPENJPEG=OFF `
-        -DWITH_OPENEXR=OFF `
-        -DWITH_JASPER=OFF `
-        -DWITH_PNG=OFF `
-        -DWITH_JPEG=OFF `
-        -DWITH_ADE=OFF `
-        -DWITH_PROTOBUF=ON `
-        -DBUILD_PROTOBUF=ON
+    $OpenCVCMakeArgs = @(
+        "-S", $OpenCVDir,
+        "-B", $OpenCVBuild,
+        "-A", $CmakeArch,
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DCMAKE_INSTALL_PREFIX=$OpenCVInstall",
+        "-DBUILD_SHARED_LIBS=OFF",
+        "-DBUILD_WITH_STATIC_CRT=ON",
+        "-DOPENCV_EXTRA_MODULES_PATH=$($ContribDir)\modules",
+        "-DBUILD_LIST=core,imgproc,dnn,objdetect,wechat_qrcode",
+        "-DBUILD_TESTS=OFF",
+        "-DBUILD_PERF_TESTS=OFF",
+        "-DBUILD_EXAMPLES=OFF",
+        "-DBUILD_DOCS=OFF",
+        "-DBUILD_JAVA=OFF",
+        "-DBUILD_opencv_apps=OFF",
+        "-DBUILD_opencv_python2=OFF",
+        "-DBUILD_opencv_python3=OFF",
+        "-DWITH_FFMPEG=OFF",
+        "-DWITH_GTK=OFF",
+        "-DWITH_QT=OFF",
+        "-DWITH_CUDA=OFF",
+        "-DWITH_OPENCL=OFF",
+        "-DWITH_IPP=OFF",
+        "-DWITH_ITT=OFF",
+        "-DWITH_EIGEN=OFF",
+        "-DWITH_LAPACK=OFF",
+        "-DWITH_WEBP=OFF",
+        "-DWITH_TIFF=OFF",
+        "-DWITH_OPENJPEG=OFF",
+        "-DWITH_OPENEXR=OFF",
+        "-DWITH_JASPER=OFF",
+        "-DWITH_PNG=OFF",
+        "-DWITH_JPEG=OFF",
+        "-DWITH_ADE=OFF",
+        "-DWITH_PROTOBUF=ON",
+        "-DBUILD_PROTOBUF=ON"
+    )
+    if ($Arch -eq "arm64") {
+        $OpenCVCMakeArgs += @(
+            "-DCMAKE_SYSTEM_NAME=Windows",
+            "-DCMAKE_SYSTEM_PROCESSOR=ARM64",
+            "-DCPU_BASELINE=NEON",
+            "-DCPU_DISPATCH="
+        )
+    }
+    & cmake @OpenCVCMakeArgs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Write-Host "== Building and installing static OpenCV..."
@@ -90,11 +102,21 @@ if (-not (Get-ChildItem -Path $OpenCVInstall -Filter "OpenCVConfig.cmake" -Recur
 }
 
 Write-Host "== Building wechat_qrcode_bridge ($CmakeArch)..."
+$TargetOpenCVConfig = Get-ChildItem -Path $OpenCVInstall -Filter "OpenCVConfig.cmake" -Recurse |
+    Where-Object { $_.DirectoryName -ne $OpenCVInstall } |
+    Select-Object -First 1
+if (-not $TargetOpenCVConfig) {
+    throw "Expected target OpenCVConfig.cmake under $OpenCVInstall"
+}
+$OpenCVDirForBridge = $TargetOpenCVConfig.DirectoryName
+Write-Host "== Using OpenCV_DIR: $OpenCVDirForBridge"
+
 $BridgeSrc = Join-Path $RepoRoot "native\wechat_qrcode_bridge"
 & cmake -S $BridgeSrc -B $BridgeBuild `
     -A $CmakeArch `
     -DCMAKE_BUILD_TYPE=Release `
-    -DCMAKE_PREFIX_PATH="$OpenCVInstall"
+    "-DOpenCV_DIR=$OpenCVDirForBridge" `
+    -DOpenCV_STATIC=ON
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 & cmake --build $BridgeBuild --config Release --parallel

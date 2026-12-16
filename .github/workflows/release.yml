@@ -74,7 +74,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/native-cache/${{ matrix.target }}-${{ matrix.arch }}/opencv-install
-          key: opencv-4.9.0-${{ matrix.target }}-${{ matrix.arch }}-v2
+          key: opencv-4.9.0-${{ matrix.target }}-${{ matrix.arch }}-v3
 
       - name: Build WeChatQRCode native bridge (Linux)
         if: runner.os == 'Linux'

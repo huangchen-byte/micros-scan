@@ -8,6 +8,10 @@ if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
+if(UNIX)
+    find_package(Iconv QUIET)
+endif()
+
 find_package(OpenCV REQUIRED COMPONENTS core imgproc dnn objdetect wechat_qrcode)
 
 add_library(wechat_qrcode_bridge SHARED
