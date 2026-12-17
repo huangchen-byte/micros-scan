@@ -113,6 +113,17 @@ build_program() {
 				go build "${build_flags[@]}" ./cmd/micros-scan
 		fi
 	)
+
+	if [ "$target" = "windows" ]; then
+		echo "--> [$target/$arch] embedding Windows icon & version resources"
+		go run "$here/tools/patch-winres" \
+			-exe "$program" \
+			-icon "$here/assets/icon.png" \
+			-name "Micros Scan" \
+			-version "$version" \
+			-publisher "Micros Scan" \
+			-file "micros-scan.exe"
+	fi
 }
 
 build_and_package() {
