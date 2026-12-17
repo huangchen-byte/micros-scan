@@ -78,22 +78,41 @@ build_program() {
 	local arch=$2
 	local program=$3
 
-	local libname="libwechat_qrcode_bridge.so"
+	mkdir -p "$(dirname "$program")"
+
+	local cgo_env="$here/build/native-cache/${target}-${arch}/cgo.env"
+	local tags=""
+	local ldflags="-s -w"
 	if [ "$target" = "windows" ]; then
-		libname="wechat_qrcode_bridge.dll"
+		ldflags="-s -w -H=windowsgui"
 	fi
 
-	local prebuilt="$here/internal/recognizer/wechat/prebuilt/${target}_${arch}/${libname}"
-	local build_args=(--target "$target" --arch "$arch" -o "$program")
-	if [ -f "$prebuilt" ]; then
-		echo "--> [$target/$arch] embedding native bridge: $prebuilt"
-		build_args+=(-tags embed_bridge)
-	else
-		echo "--> [$target/$arch] prebuilt bridge not found at $prebuilt; building without embed_bridge"
-	fi
+	(
+		if [ -f "$cgo_env" ]; then
+			echo "--> [$target/$arch] loading static native engine env: $cgo_env"
+			# shellcheck disable=SC1090
+			source "$cgo_env"
+			tags="native_engine"
+		else
+			echo "--> [$target/$arch] native engine cgo.env not found at $cgo_env; building without native_engine"
+			export CGO_ENABLED=0
+		fi
 
-	echo "--> [$target/$arch] viva build"
-	"$work/viva-cli" build "${build_args[@]}"
+		local build_flags=(-trimpath -ldflags "$ldflags" -o "$program")
+		if [ -n "$tags" ]; then
+			build_flags=(-tags "$tags" "${build_flags[@]}")
+		fi
+
+		if command -v garble >/dev/null 2>&1; then
+			echo "--> [$target/$arch] garble build (GOGARBLE=micros-scan/...)"
+			GOOS="$target" GOARCH="$arch" GOGARBLE="micros-scan/..." \
+				garble -literals -tiny build "${build_flags[@]}" ./cmd/micros-scan
+		else
+			echo "--> [$target/$arch] go build (garble not installed)"
+			GOOS="$target" GOARCH="$arch" \
+				go build "${build_flags[@]}" ./cmd/micros-scan
+		fi
+	)
 }
 
 build_and_package() {

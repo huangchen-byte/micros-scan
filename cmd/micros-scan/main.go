@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -27,7 +26,7 @@ import (
 	"micros-scan/internal/logging"
 	"micros-scan/internal/recognizer"
 	"micros-scan/internal/recognizer/barcode"
-	"micros-scan/internal/recognizer/wechat"
+	"micros-scan/internal/recognizer/qrengine"
 	"micros-scan/internal/service"
 	"micros-scan/internal/uiapp"
 	"micros-scan/internal/uploader"
@@ -37,7 +36,7 @@ type runtimeStack struct {
 	cfg        *config.Config
 	cfgPath    string
 	logMgr     *logging.Manager
-	qrRec      *wechat.Recognizer
+	qrRec      *qrengine.Recognizer
 	barRec     *barcode.Recognizer
 	pipeline   *recognizer.Pipeline
 	mgr        *service.Manager
@@ -67,14 +66,10 @@ func initRuntime(configPath string) (*runtimeStack, error) {
 	logger := logMgr.Logger
 	logger.Info("配置加载完成", slog.String("path", resolvedPath))
 
-	nativeCache := filepath.Join(config.DefaultConfigDir(), "native")
-	qrRec := wechat.NewRecognizer(wechat.Options{
-		Enabled:       cfg.QRCode.Enabled,
-		ModelDir:      cfg.QRCode.ModelDir,
-		BridgeLibPath: cfg.QRCode.BridgeLibPath,
-		NativeCache:   nativeCache,
-		PoolSize:      cfg.Worker.Concurrency,
-		Logger:        logger,
+	qrRec := qrengine.NewRecognizer(qrengine.Options{
+		Enabled:  cfg.QRCode.Enabled,
+		PoolSize: cfg.Worker.Concurrency,
+		Logger:   logger,
 	})
 
 	barRec := barcode.NewRecognizer(cfg.Barcode.Formats, cfg.Barcode.TryHarder, logger)

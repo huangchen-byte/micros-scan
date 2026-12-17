@@ -514,8 +514,8 @@ func TestSettingsTabSaveValidationAndPersistence(t *testing.T) {
 	if reloaded.Listen.UploadHost != "192.168.1.10" || reloaded.Listen.UploadPort != config.DefaultUploadPort || reloaded.Listen.UploadPath != config.DefaultUploadPath || reloaded.Listen.UploadURL != wantURL {
 		t.Fatalf("unexpected persisted 3-segment upload config: %+v", reloaded.Listen)
 	}
-	if reloaded.Barcode.X != 123 || reloaded.QRCode.ModelDir != cfg.QRCode.ModelDir {
-		t.Fatalf("expected hidden QRCode/Barcode settings preserved across auto-save, got barcode.x=%d model_dir=%q", reloaded.Barcode.X, reloaded.QRCode.ModelDir)
+	if reloaded.Barcode.X != 123 || reloaded.QRCode.Enabled != cfg.QRCode.Enabled {
+		t.Fatalf("expected hidden QRCode/Barcode settings preserved across auto-save, got barcode.x=%d qrcode.enabled=%v", reloaded.Barcode.X, reloaded.QRCode.Enabled)
 	}
 
 	// Test invalid field rejection on instant edit (does not overwrite persisted valid config).

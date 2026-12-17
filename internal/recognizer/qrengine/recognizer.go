@@ -1,71 +1,54 @@
-package wechat
+package qrengine
 
 import (
 	"errors"
 	"fmt"
 	"image"
 	"log/slog"
-	"path/filepath"
-	"runtime"
 	"sync"
-	"unsafe"
 
 	"micros-scan/internal/recognizer"
 )
 
-// Options configures WeChatQRCode recognizer initialization.
+// Options configures QR recognizer initialization.
 type Options struct {
-	Enabled       bool
-	ModelDir      string
-	BridgeLibPath string
-	NativeCache   string
-	PoolSize      int
-	Logger        *slog.Logger
+	Enabled  bool
+	PoolSize int
+	Logger   *slog.Logger
 }
 
-// Recognizer wraps a pool of OpenCV WeChatQRCode detector instances via purego.
-// If the native bridge library is unavailable, Recognizer stays in a safe
-// degraded state (Available() == false) and reports an actionable StatusMessage().
+// Recognizer wraps a pool of in-memory QR detector instances.
+// When built without the native_engine build tag, Recognizer stays in a safe
+// degraded state (Available() == false) and reports StatusMessage().
 type Recognizer struct {
 	mu      sync.Mutex
-	api     *bridgeAPI
-	pool    chan uintptr
-	handles []uintptr
+	pool    chan nativeHandle
+	handles []nativeHandle
 	closed  bool
 
 	available bool
 	statusMsg string
-	libPath   string
-	modelDir  string
 	logger    *slog.Logger
 }
 
-// NewRecognizer loads the Caffe models and native bridge library, initializing
-// a thread-safe pool of WeChatQRCode detectors.
+// NewRecognizer decrypts the embedded model asset in memory and initializes
+// a thread-safe pool of QR detectors without writing any files to disk.
 func NewRecognizer(opts Options) *Recognizer {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
 	rec := &Recognizer{
-		modelDir: opts.ModelDir,
-		logger:   opts.Logger,
+		logger: opts.Logger,
 	}
 	if !opts.Enabled {
 		rec.statusMsg = "二维码识别已在配置中禁用"
 		return rec
 	}
 
-	modelPaths, err := EnsureModels(opts.ModelDir)
+	bufs, err := loadModelBuffers()
 	if err != nil {
-		rec.statusMsg = fmt.Sprintf("初始化二维码模型失败: %v", err)
-		opts.Logger.Error("初始化 WeChatQRCode 模型失败", slog.Any("error", err))
-		return rec
-	}
-
-	api, err := loadBridge(opts.BridgeLibPath, opts.NativeCache)
-	if err != nil {
-		rec.statusMsg = err.Error()
-		opts.Logger.Warn("WeChatQRCode 原生桥接库未就绪，进入降级模式", slog.String("reason", err.Error()))
+		rec.statusMsg = fmt.Sprintf("初始化识别资源失败: %v", err)
+		opts.Logger.Error("初始化二维码识别资源失败", slog.Any("error", err))
 		return rec
 	}
 
@@ -74,75 +57,32 @@ func NewRecognizer(opts Options) *Recognizer {
 		poolSize = 1
 	}
 
-	pool := make(chan uintptr, poolSize)
-	handles := make([]uintptr, 0, poolSize)
-	errBuf := make([]byte, 1024)
-
-	createOne := func(paths [4]string) (uintptr, string) {
-		for idx := range errBuf {
-			errBuf[idx] = 0
-		}
-		h := api.create(
-			paths[0],
-			paths[1],
-			paths[2],
-			paths[3],
-			&errBuf[0],
-			int32(len(errBuf)),
-		)
-		if h != 0 {
-			return h, ""
-		}
-		msg := cErrToGo(errBuf)
-		if msg == "" {
-			msg = "wqr_create 返回空句柄"
-		}
-		return 0, msg
-	}
-
-	activePaths := resolveShortASCIIModelPaths(modelPaths)
-	stagedFallbackTried := false
+	pool := make(chan nativeHandle, poolSize)
+	handles := make([]nativeHandle, 0, poolSize)
 
 	for i := 0; i < poolSize; i++ {
-		h, msg := createOne(activePaths)
-		if h == 0 && i == 0 && !stagedFallbackTried && needsASCIIModelPathFallback(activePaths) {
-			stagedFallbackTried = true
-			if stagedPaths, ok, stageErr := stageASCIIFallbackModelPaths(modelPaths); stageErr != nil {
-				opts.Logger.Warn("准备纯 ASCII 模型回退目录失败", slog.Any("error", stageErr))
-			} else if ok {
-				if hRetry, msgRetry := createOne(stagedPaths); hRetry != 0 {
-					h = hRetry
-					activePaths = stagedPaths
-					opts.Logger.Info("已启用纯 ASCII 模型回退路径加载 WeChatQRCode", slog.String("dir", filepath.Dir(stagedPaths[0])))
-				} else {
-					msg = msgRetry
-				}
-			}
-		}
-		if h == 0 {
+		h, createErr := nativeCreate(bufs)
+		if createErr != nil {
 			for _, created := range handles {
-				api.destroy(created)
+				nativeDestroy(created)
 			}
-			api.close()
-			rec.statusMsg = fmt.Sprintf("创建识别引擎实例失败: %s", msg)
-			opts.Logger.Error("创建 WeChatQRCode 检测器失败", slog.String("error", msg))
+			rec.statusMsg = fmt.Sprintf("初始化识别引擎失败: %v", createErr)
+			opts.Logger.Warn("二维码识别引擎未就绪，进入降级模式", slog.Any("reason", createErr))
 			return rec
 		}
 		handles = append(handles, h)
 		pool <- h
 	}
 
-	rec.api = api
 	rec.pool = pool
 	rec.handles = handles
 	rec.available = true
-	rec.libPath = api.libPath
 	rec.statusMsg = fmt.Sprintf("已就绪 (实例池 %d)", poolSize)
-	opts.Logger.Info("WeChatQRCode 检测器初始化完成", slog.Int("pool_size", poolSize), slog.String("lib", api.libPath))
+	opts.Logger.Info("二维码识别引擎初始化完成", slog.Int("pool_size", poolSize))
 	return rec
 }
 
-// Available reports whether the native WeChatQRCode engine is ready.
+// Available reports whether the native QR engine is ready.
 func (r *Recognizer) Available() bool {
 	if r == nil {
 		return false
@@ -162,7 +102,7 @@ func (r *Recognizer) StatusMessage() string {
 	return r.statusMsg
 }
 
-// Close destroys all native detector instances and unloads the bridge library.
+// Close destroys all native detector instances.
 func (r *Recognizer) Close() error {
 	if r == nil {
 		return nil
@@ -174,17 +114,12 @@ func (r *Recognizer) Close() error {
 	}
 	r.closed = true
 	r.available = false
-	api := r.api
 	handles := r.handles
 	r.handles = nil
-	r.api = nil
 	r.mu.Unlock()
 
-	if api != nil {
-		for _, h := range handles {
-			api.destroy(h)
-		}
-		api.close()
+	for _, h := range handles {
+		nativeDestroy(h)
 	}
 	return nil
 }
@@ -207,57 +142,7 @@ func (r *Recognizer) detectAll(img image.Image) ([]recognizer.QRResult, error) {
 		r.pool <- handle
 	}()
 
-	var outList wqrResultList
-	errBuf := make([]byte, 1024)
-	rc := r.api.detectAndDecode(
-		handle,
-		&data[0],
-		int32(w),
-		int32(h),
-		int32(stride),
-		int32(ch),
-		&outList,
-		&errBuf[0],
-		int32(len(errBuf)),
-	)
-	runtime.KeepAlive(data)
-
-	if rc != 0 {
-		r.api.freeResult(&outList)
-		msg := cErrToGo(errBuf)
-		if msg == "" {
-			msg = fmt.Sprintf("native error code %d", rc)
-		}
-		return nil, errors.New(msg)
-	}
-	defer r.api.freeResult(&outList)
-
-	if outList.count <= 0 || outList.items == 0 {
-		return nil, nil
-	}
-
-	items := unsafe.Slice((*wqrItem)(ptrToUnsafe(outList.items)), int(outList.count))
-	results := make([]recognizer.QRResult, 0, len(items))
-	for _, it := range items {
-		text := cStringToGo(it.text)
-		if text == "" {
-			continue
-		}
-		var pts [][2]float32
-		if it.hasPoints != 0 {
-			pts = [][2]float32{
-				{it.points[0], it.points[1]},
-				{it.points[2], it.points[3]},
-				{it.points[4], it.points[5]},
-				{it.points[6], it.points[7]},
-			}
-		}
-		results = append(results, recognizer.QRResult{
-			Text:   text,
-			Points: pts,
-		})
-	}
-	return results, nil
+	return nativeDetectAndDecode(handle, data, w, h, stride, ch)
 }
 
 // Decode decodes the first QR code text in the full image.

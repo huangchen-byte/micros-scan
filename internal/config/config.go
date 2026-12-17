@@ -44,11 +44,9 @@ type ListenConfig struct {
 	AllowedExtensions   []string `toml:"allowed_extensions"`
 }
 
-// QRCodeConfig controls the WeChatQRCode CNN detector.
+// QRCodeConfig controls the built-in QR code detector.
 type QRCodeConfig struct {
-	Enabled       bool   `toml:"enabled"`
-	ModelDir      string `toml:"model_dir"`
-	BridgeLibPath string `toml:"bridge_lib_path"`
+	Enabled bool `toml:"enabled"`
 }
 
 // BarcodeConfig controls the ZXing 1D barcode fallback decoder.
@@ -170,9 +168,7 @@ func Default() *Config {
 			AllowedExtensions:   []string{".jpg"},
 		},
 		QRCode: QRCodeConfig{
-			Enabled:       true,
-			ModelDir:      filepath.Join(configDir, "model"),
-			BridgeLibPath: "",
+			Enabled: true,
 		},
 		Barcode: BarcodeConfig{
 			Enabled:   true,
@@ -248,9 +244,6 @@ func (c *Config) applyDefaults() {
 	}
 	if len(c.Listen.AllowedExtensions) == 0 {
 		c.Listen.AllowedExtensions = def.Listen.AllowedExtensions
-	}
-	if strings.TrimSpace(c.QRCode.ModelDir) == "" {
-		c.QRCode.ModelDir = def.QRCode.ModelDir
 	}
 	if len(c.Barcode.Formats) == 0 {
 		c.Barcode.Formats = def.Barcode.Formats
@@ -496,16 +489,16 @@ func (c *Config) ValidateForMonitor() error {
 	return nil
 }
 
-// EnsureRuntimeDirs creates the config, log, model, listen, and backup directories if missing.
+// EnsureRuntimeDirs creates the config, log, listen, and backup directories if missing.
 func (c *Config) EnsureRuntimeDirs(configPath string) error {
 	if c == nil {
 		return errors.New("config is nil")
 	}
-	dirs := make([]string, 0, 5)
+	dirs := make([]string, 0, 4)
 	if cfgDir := strings.TrimSpace(configPath); cfgDir != "" {
 		dirs = append(dirs, filepath.Dir(cfgDir))
 	}
-	dirs = append(dirs, c.Logging.Dir, c.QRCode.ModelDir, c.Listen.ReadPath, c.Listen.BackPath)
+	dirs = append(dirs, c.Logging.Dir, c.Listen.ReadPath, c.Listen.BackPath)
 	for _, dir := range dirs {
 		trimmed := strings.TrimSpace(dir)
 		if trimmed == "" {

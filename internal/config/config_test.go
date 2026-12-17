@@ -140,9 +140,6 @@ func TestDefaultPathsUseBaseDirNotUserAppData(t *testing.T) {
 		t.Fatalf("expected DefaultConfigPath %q, got %q", wantCfgPath, DefaultConfigPath())
 	}
 	cfg := Default()
-	if cfg.QRCode.ModelDir != filepath.Join(wantCfgDir, "model") {
-		t.Fatalf("expected ModelDir under %q, got %q", wantCfgDir, cfg.QRCode.ModelDir)
-	}
 	if cfg.Logging.Dir != filepath.Join(wantCfgDir, "log") {
 		t.Fatalf("expected Logging.Dir under %q, got %q", wantCfgDir, cfg.Logging.Dir)
 	}
@@ -171,7 +168,6 @@ func TestEnsureRuntimeDirsCreatesAllDefaultFolders(t *testing.T) {
 
 	cfg := Default()
 	cfg.Logging.Dir = filepath.Join(cfgDir, "log")
-	cfg.QRCode.ModelDir = filepath.Join(cfgDir, "model")
 	cfg.Listen.ReadPath = filepath.Join(base, "scanImg")
 	cfg.Listen.BackPath = filepath.Join(base, "backImg")
 
@@ -179,7 +175,7 @@ func TestEnsureRuntimeDirsCreatesAllDefaultFolders(t *testing.T) {
 		t.Fatalf("EnsureRuntimeDirs failed: %v", err)
 	}
 
-	for _, dir := range []string{cfgDir, cfg.Logging.Dir, cfg.QRCode.ModelDir, cfg.Listen.ReadPath, cfg.Listen.BackPath} {
+	for _, dir := range []string{cfgDir, cfg.Logging.Dir, cfg.Listen.ReadPath, cfg.Listen.BackPath} {
 		info, err := os.Stat(dir)
 		if err != nil {
 			t.Fatalf("expected directory %q created: %v", dir, err)

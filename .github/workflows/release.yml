@@ -1,7 +1,7 @@
 # Multi-platform release pipeline for Micros Scan (Windows + Linux, amd64 & arm64).
-# - Builds minimal static OpenCV WeChatQRCode C++ bridge library per target/arch.
-# - Runs Go unit + Viva headless UI tests + native WeChatQRCode integration test.
-# - Embeds target bridge library (-tags embed_bridge) and packages via Viva.
+# - Patches OpenCV 4.9.0 for in-memory model loading and builds static C++ qr_engine library.
+# - Runs Go unit + Viva headless UI tests + native CGO integration test.
+# - Links static qr_engine via CGO (-tags native_engine), obfuscates with garble, and packages via Viva.
 name: Release
 
 on:
@@ -63,6 +63,17 @@ jobs:
             go mod tidy
           fi
 
+      - name: Install garble (Go obfuscator)
+        shell: bash
+        run: |
+          go install mvdan.cc/garble@v0.17.0
+          GOBIN_DIR="$(go env GOPATH)/bin"
+          if command -v cygpath >/dev/null 2>&1; then
+            cygpath -w "$GOBIN_DIR" >> "$GITHUB_PATH"
+          else
+            echo "$GOBIN_DIR" >> "$GITHUB_PATH"
+          fi
+
       - name: Install Linux C++ build tools
         if: runner.os == 'Linux'
         shell: bash
@@ -70,43 +81,65 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake g++ git ninja-build rpm
 
+      - name: Install Windows build tools (Ninja & NSIS)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          choco install ninja nsis -y --no-progress
+          echo "C:\Program Files (x86)\NSIS" >> "$GITHUB_PATH"
+          "/c/Program Files (x86)/NSIS/makensis.exe" -VERSION
+
+      - name: Cache llvm-mingw (Windows)
+        if: runner.os == 'Windows'
+        id: cache-llvmmingw
+        uses: actions/cache@v4
+        with:
+          path: C:\llvm-mingw
+          key: llvm-mingw-20261202-ucrt-x86_64
+
+      - name: Install llvm-mingw (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $root = "C:\llvm-mingw"
+          $extracted = Join-Path $root "llvm-mingw-20261202-ucrt-x86_64"
+          if (-not (Test-Path (Join-Path $extracted "bin\x86_64-w64-mingw32-gcc.exe"))) {
+            New-Item -ItemType Directory -Force -Path $root | Out-Null
+            $zip = Join-Path $env:RUNNER_TEMP "llvm-mingw.zip"
+            curl.exe -fsSL -o $zip "https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-x86_64.zip"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Expand-Archive -Path $zip -DestinationPath $root -Force
+            Remove-Item $zip -Force
+          }
+          "LLVM_MINGW_DIR=$extracted" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          (Join-Path $extracted "bin") | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
       - name: Cache static OpenCV 4.9.0
         uses: actions/cache@v4
         with:
           path: build/native-cache/${{ matrix.target }}-${{ matrix.arch }}/opencv-install
-          key: opencv-4.9.0-${{ matrix.target }}-${{ matrix.arch }}-v3
+          key: opencv-4.9.0-memload-llvmmingw-${{ matrix.target }}-${{ matrix.arch }}-v1
 
-      - name: Build WeChatQRCode native bridge (Linux)
+      - name: Build static native QR engine (Linux)
         if: runner.os == 'Linux'
         shell: bash
-        run: bash tools/build-native-bridge.sh "${{ matrix.arch }}"
+        run: bash tools/build-native-engine.sh "${{ matrix.arch }}"
 
-      - name: Build WeChatQRCode native bridge (Windows)
+      - name: Build static native QR engine (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./tools/build-native-bridge.ps1 -Arch "${{ matrix.arch }}"
+        run: ./tools/build-native-engine.ps1 -Arch "${{ matrix.arch }}"
 
-      - name: Run unit, headless UI, and native WeChatQRCode tests
+      - name: Run unit, headless UI, and native QR engine tests
         shell: bash
         run: |
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            if [ "${{ matrix.arch }}" = "amd64" ]; then
-              MICROS_SCAN_BRIDGE_LIB="$PWD/internal/recognizer/wechat/prebuilt/windows_amd64/wechat_qrcode_bridge.dll" go test -v ./...
-            else
-              go test -v ./...
-            fi
+          if [ "${{ runner.os }}" = "Windows" ] && [ "${{ matrix.arch }}" = "arm64" ]; then
+            go test -v ./...
           else
-            MICROS_SCAN_BRIDGE_LIB="$PWD/internal/recognizer/wechat/prebuilt/linux_${{ matrix.arch }}/libwechat_qrcode_bridge.so" go test -v ./...
+            # shellcheck disable=SC1090
+            source "build/native-cache/${{ matrix.target }}-${{ matrix.arch }}/cgo.env"
+            go test -v -tags native_engine ./...
           fi
-
-      # Windows ARM64 NSIS installer requires NSIS 3.10+.
-      - name: Install NSIS (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          choco install nsis -y --no-progress
-          echo "C:\Program Files (x86)\NSIS" >> "$GITHUB_PATH"
-          "/c/Program Files (x86)/NSIS/makensis.exe" -VERSION
 
       - name: Build and package (${{ matrix.target }}/${{ matrix.arch }})
         shell: bash
