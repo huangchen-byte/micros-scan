@@ -59,14 +59,8 @@ func (m *Manager) IsTemporaryExecutable() bool {
 	if err != nil || strings.TrimSpace(exe) == "" {
 		return false
 	}
-	if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil {
-		exe = resolved
-	}
-	exeDir := filepath.Dir(exe)
-	tmp := m.tempDir()
-	if resolved, terr := filepath.EvalSymlinks(tmp); terr == nil {
-		tmp = resolved
-	}
+	exeDir := resolveExistingPath(filepath.Dir(exe))
+	tmp := resolveExistingPath(m.tempDir())
 	rel, err := filepath.Rel(filepath.Clean(tmp), filepath.Clean(exeDir))
 	if err != nil {
 		return false
@@ -75,6 +69,31 @@ func (m *Manager) IsTemporaryExecutable() bool {
 		rel = strings.ToLower(rel)
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// resolveExistingPath resolves symlinks and Windows 8.3 short path segments
+// by walking up to the nearest existing ancestor when the leaf does not exist yet.
+func resolveExistingPath(p string) string {
+	clean := filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return resolved
+	}
+	var tail []string
+	cur := clean
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved
+		}
+	}
 }
 
 // SyncOnStartup synchronizes the OS autostart entry on desktop startup.

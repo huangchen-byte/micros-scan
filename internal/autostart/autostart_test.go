@@ -2,6 +2,7 @@ package autostart
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -32,27 +33,48 @@ func TestBuildArgs(t *testing.T) {
 
 func TestSyncOnStartupSkipsTemporaryExecutable(t *testing.T) {
 	tmpRoot := t.TempDir()
-	called := false
-	mgr := &Manager{
-		executable: func() (string, error) {
-			return filepath.Join(tmpRoot, "go-build123", "micros-scan.exe"), nil
-		},
-		tempDir: func() string { return tmpRoot },
-		set: func(entry app.Autostart, enabled bool) error {
-			called = true
-			return nil
-		},
+	exeDir := filepath.Join(tmpRoot, "go-build123")
+	if err := os.MkdirAll(exeDir, 0o755); err != nil {
+		t.Fatalf("mkdir temp exe dir failed: %v", err)
+	}
+	existingExe := filepath.Join(exeDir, "micros-scan.exe")
+	if err := os.WriteFile(existingExe, []byte("stub"), 0o644); err != nil {
+		t.Fatalf("write stub exe failed: %v", err)
 	}
 
-	skipped, err := mgr.SyncOnStartup(true, "")
-	if err != nil {
-		t.Fatalf("SyncOnStartup unexpected error: %v", err)
+	cases := []struct {
+		name    string
+		exePath string
+	}{
+		{name: "existing executable in temp dir", exePath: existingExe},
+		{name: "non-existent nested executable in temp dir", exePath: filepath.Join(tmpRoot, "missing-dir", "micros-scan.exe")},
 	}
-	if !skipped {
-		t.Fatal("expected SyncOnStartup to skip temporary executable")
-	}
-	if called {
-		t.Fatal("expected OS autostart setter not to be called for temporary executable")
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			mgr := &Manager{
+				executable: func() (string, error) {
+					return tc.exePath, nil
+				},
+				tempDir: func() string { return tmpRoot },
+				set: func(entry app.Autostart, enabled bool) error {
+					called = true
+					return nil
+				},
+			}
+
+			skipped, err := mgr.SyncOnStartup(true, "")
+			if err != nil {
+				t.Fatalf("SyncOnStartup unexpected error: %v", err)
+			}
+			if !skipped {
+				t.Fatal("expected SyncOnStartup to skip temporary executable")
+			}
+			if called {
+				t.Fatal("expected OS autostart setter not to be called for temporary executable")
+			}
+		})
 	}
 }
 
