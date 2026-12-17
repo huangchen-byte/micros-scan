@@ -7,11 +7,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
+
+	"micros-scan/internal/pathutil"
 )
 
 // Config holds all configuration sections for Micros Scan.
@@ -94,11 +95,9 @@ type LoggingConfig struct {
 
 func resolveBaseDir() string {
 	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
-		if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil {
-			exe = resolved
-		}
+		exe = pathutil.ResolveExistingPath(exe)
 		exeDir := filepath.Dir(exe)
-		if !isInsideTempDir(exeDir) {
+		if !pathutil.IsInsideTempDir(exeDir) {
 			return exeDir
 		}
 	}
@@ -106,21 +105,6 @@ func resolveBaseDir() string {
 		return wd
 	}
 	return "."
-}
-
-func isInsideTempDir(dir string) bool {
-	tmp := os.TempDir()
-	if resolved, err := filepath.EvalSymlinks(tmp); err == nil {
-		tmp = resolved
-	}
-	rel, err := filepath.Rel(filepath.Clean(tmp), filepath.Clean(dir))
-	if err != nil {
-		return false
-	}
-	if runtime.GOOS == "windows" {
-		rel = strings.ToLower(rel)
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 // DefaultConfigDir returns the config folder beside the executable (<exeDir>/config).

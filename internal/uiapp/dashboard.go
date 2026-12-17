@@ -132,7 +132,7 @@ func (m *Model) renderDashboard() {
 				settingPathRow(
 					settingRowMeta{
 						Title:       "监听目录",
-						Description: "扫描仪落盘图片的监控路径",
+						Description: "📌扫描仪落盘图片的监控路径",
 					},
 					m.deps.Config.Listen.ReadPath,
 					settingPathOptions{
