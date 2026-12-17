@@ -78,9 +78,8 @@ type HTTPConfig struct {
 
 // AppConfig controls desktop application lifecycle behavior.
 type AppConfig struct {
-	AutoStartMonitor bool `toml:"auto_start_monitor"`
-	MinimizeToTray   bool `toml:"minimize_to_tray"`
-	DarkMode         bool `toml:"dark_mode"`
+	MinimizeToTray bool `toml:"minimize_to_tray"`
+	DarkMode       bool `toml:"dark_mode"`
 }
 
 // LoggingConfig controls structured log output and file rotation.
@@ -201,8 +200,7 @@ func Default() *Config {
 			MaxFileMB:   10,
 		},
 		App: AppConfig{
-			AutoStartMonitor: true,
-			MinimizeToTray:   true,
+			MinimizeToTray: true,
 		},
 		Logging: LoggingConfig{
 			Dir:        filepath.Join(configDir, "log"),

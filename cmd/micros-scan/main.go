@@ -151,11 +151,6 @@ func runDesktop(rt *runtimeStack) {
 	defer rt.shutdown()
 	logger := rt.logMgr.Logger
 
-	if rt.cfg.App.AutoStartMonitor {
-		if err := rt.mgr.Start(context.Background()); err != nil {
-			logger.Warn("自动启动目录监控未就绪（可在界面补充配置后启动）", slog.Any("error", err))
-		}
-	}
 	if rt.cfg.HTTP.Enabled {
 		if err := rt.httpSrv.Start(rt.cfg.HTTP); err != nil {
 			logger.Warn("自动启动本地 HTTP 调试服务失败", slog.Any("error", err))
@@ -236,11 +231,6 @@ func runDesktop(rt *runtimeStack) {
 				}
 			},
 			Menu: func() []app.MenuItem {
-				running := rt.mgr.Running()
-				monitorTitle := "启动监控"
-				if running {
-					monitorTitle = "停止监控"
-				}
 				return []app.MenuItem{
 					{
 						Title: "显示主窗口",
@@ -257,20 +247,6 @@ func runDesktop(rt *runtimeStack) {
 							if win != nil {
 								win.Hide()
 							}
-						},
-					},
-					{Separator: true},
-					{
-						Title: monitorTitle,
-						OnSelect: func() {
-							if rt.mgr.Running() {
-								model.StopMonitor()
-							} else if !model.StartMonitor() {
-								if win != nil {
-									win.Show()
-								}
-							}
-							inv.Invalidate()
 						},
 					},
 					{Separator: true},

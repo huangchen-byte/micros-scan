@@ -59,8 +59,7 @@ type settingsForm struct {
 	httpContextPath string
 	httpMaxFileMB   float64
 
-	autoStartMonitor bool
-	minimizeToTray   bool
+	minimizeToTray bool
 	darkMode         bool
 
 	logDir        string
@@ -148,7 +147,6 @@ func (f *settingsForm) loadFromConfig(c *config.Config) {
 	f.httpContextPath = cp.HTTP.ContextPath
 	f.httpMaxFileMB = float64(cp.HTTP.MaxFileMB)
 
-	f.autoStartMonitor = cp.App.AutoStartMonitor
 	f.minimizeToTray = cp.App.MinimizeToTray
 	f.darkMode = cp.App.DarkMode
 
@@ -202,7 +200,6 @@ func (f *settingsForm) toConfig() (*config.Config, error) {
 	next.HTTP.Port = int(math.Round(f.httpPort))
 	next.HTTP.MaxFileMB = int(math.Round(f.httpMaxFileMB))
 
-	next.App.AutoStartMonitor = f.autoStartMonitor
 	next.App.MinimizeToTray = f.minimizeToTray
 	next.App.DarkMode = f.darkMode
 
@@ -697,17 +694,6 @@ func (m *Model) renderSettingsView() {
 			changed = true
 		}
 	}
-	rowAutoStart := func() {
-		if settingSwitchRow(
-			settingRowMeta{
-				Title:       "启动应用时自动开始监控",
-				Description: "监听目录与远程上传地址均已配置时，打开程序即自动启动目录监控。",
-			},
-			&m.settings.autoStartMonitor,
-		) {
-			changed = true
-		}
-	}
 	rowMinimizeToTray := func() {
 		if settingSwitchRow(
 			settingRowMeta{
@@ -795,7 +781,6 @@ func (m *Model) renderSettingsView() {
 		{keywords: "监听端口 51706 port http 调试", render: rowHTTPPort},
 		{keywords: "上下文路径 scan-config 前缀 context http", render: rowHTTPContextPath},
 		{keywords: "单图上限 MB 大小 限制 http", render: rowHTTPMaxFileMB},
-		{keywords: "启动应用时自动开始监控 自动启动 auto", render: rowAutoStart},
 		{keywords: "关闭窗口时最小化到系统托盘 托盘 后台 tray", render: rowMinimizeToTray},
 		{keywords: "日志目录 log 路径 dir", render: rowLogDir},
 		{keywords: "日志级别 DEBUG INFO WARN ERROR level", render: rowLogLevel},
@@ -1042,8 +1027,7 @@ func (m *Model) renderSettingsView() {
 					case settingsCatDesktop:
 						settingSection(
 							"桌面行为",
-							"控制启动自动监控与系统托盘驻留策略",
-							rowAutoStart,
+							"控制窗口关闭与系统托盘驻留策略",
 							rowMinimizeToTray,
 						)
 						settingSection(

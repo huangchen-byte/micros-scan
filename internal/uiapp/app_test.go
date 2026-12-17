@@ -572,15 +572,18 @@ func TestSettingsTabSaveValidationAndPersistence(t *testing.T) {
 		t.Fatal("expected HTTP sub-settings revealed after enabling HTTP debug service")
 	}
 
-	// Switch to 桌面与日志 via left sidebar, test segmented choice (日志级别) and switch (启动应用时自动开始监控).
+	// Switch to 桌面与日志 via left sidebar, test segmented choice (日志级别) and switch (关闭窗口时最小化到系统托盘).
 	clickControl(t, driver, "桌面与日志")
+	if hasText(driver, "启动应用时自动开始监控") {
+		t.Fatal("expected auto-start monitor toggle to be removed from settings UI")
+	}
 	clickControl(t, driver, "WARN")
 	if mon.updatedCfg.Logging.Level != "warn" {
 		t.Fatalf("expected logging.level updated to warn via segmented control, got %q", mon.updatedCfg.Logging.Level)
 	}
-	clickControl(t, driver, "启动应用时自动开始监控")
-	if mon.updatedCfg.App.AutoStartMonitor != false {
-		t.Fatalf("expected app.auto_start_monitor toggled to false via switch, got %v", mon.updatedCfg.App.AutoStartMonitor)
+	clickControl(t, driver, "关闭窗口时最小化到系统托盘")
+	if mon.updatedCfg.App.MinimizeToTray != false {
+		t.Fatalf("expected app.minimize_to_tray toggled to false via switch, got %v", mon.updatedCfg.App.MinimizeToTray)
 	}
 	if hasLabel(driver, "配置已自动保存") {
 		t.Fatal("expected no auto-save banner after toggling settings switch")
