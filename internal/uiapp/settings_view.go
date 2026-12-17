@@ -59,8 +59,10 @@ type settingsForm struct {
 	httpContextPath string
 	httpMaxFileMB   float64
 
+	autoStart      bool
+	startMinimized bool
 	minimizeToTray bool
-	darkMode         bool
+	darkMode       bool
 
 	logDir        string
 	logLevel      string
@@ -147,6 +149,8 @@ func (f *settingsForm) loadFromConfig(c *config.Config) {
 	f.httpContextPath = cp.HTTP.ContextPath
 	f.httpMaxFileMB = float64(cp.HTTP.MaxFileMB)
 
+	f.autoStart = cp.App.AutoStart
+	f.startMinimized = cp.App.StartMinimized
 	f.minimizeToTray = cp.App.MinimizeToTray
 	f.darkMode = cp.App.DarkMode
 
@@ -200,6 +204,8 @@ func (f *settingsForm) toConfig() (*config.Config, error) {
 	next.HTTP.Port = int(math.Round(f.httpPort))
 	next.HTTP.MaxFileMB = int(math.Round(f.httpMaxFileMB))
 
+	next.App.AutoStart = f.autoStart
+	next.App.StartMinimized = f.startMinimized
 	next.App.MinimizeToTray = f.minimizeToTray
 	next.App.DarkMode = f.darkMode
 
@@ -694,6 +700,28 @@ func (m *Model) renderSettingsView() {
 			changed = true
 		}
 	}
+	rowAutoStart := func() {
+		if settingSwitchRow(
+			settingRowMeta{
+				Title:       "开机自动启动",
+				Description: "登录操作系统时自动启动 Micros Scan。",
+			},
+			&m.settings.autoStart,
+		) {
+			changed = true
+		}
+	}
+	rowStartMinimized := func() {
+		if settingSwitchRow(
+			settingRowMeta{
+				Title:       "开机启动时最小化到托盘",
+				Description: "开机自启拉起时隐藏主窗口至系统托盘，若托盘不可用则自动显示主窗口。",
+			},
+			&m.settings.startMinimized,
+		) {
+			changed = true
+		}
+	}
 	rowMinimizeToTray := func() {
 		if settingSwitchRow(
 			settingRowMeta{
@@ -781,11 +809,18 @@ func (m *Model) renderSettingsView() {
 		{keywords: "监听端口 51706 port http 调试", render: rowHTTPPort},
 		{keywords: "上下文路径 scan-config 前缀 context http", render: rowHTTPContextPath},
 		{keywords: "单图上限 MB 大小 限制 http", render: rowHTTPMaxFileMB},
+		{keywords: "开机自动启动 开机自启 自启动 登录 启动 autostart startup", render: rowAutoStart},
 		{keywords: "关闭窗口时最小化到系统托盘 托盘 后台 tray", render: rowMinimizeToTray},
 		{keywords: "日志目录 log 路径 dir", render: rowLogDir},
 		{keywords: "日志级别 DEBUG INFO WARN ERROR level", render: rowLogLevel},
 		{keywords: "单文件上限 MB 日志 切片 max size", render: rowLogMaxSize},
 		{keywords: "日志保留天数 清理 天 age", render: rowLogMaxAge},
+	}
+	if m.settings.autoStart {
+		searchCatalog = append(searchCatalog, settingSearchItem{
+			keywords: "开机启动时最小化到托盘 静默启动 托盘 隐藏 minimized autostart",
+			render:   rowStartMinimized,
+		})
 	}
 
 	theme := ui.PageTheme()
@@ -1025,10 +1060,15 @@ func (m *Model) renderSettingsView() {
 						}
 
 					case settingsCatDesktop:
+						desktopRows := []func(){rowAutoStart}
+						if m.settings.autoStart {
+							desktopRows = append(desktopRows, rowStartMinimized)
+						}
+						desktopRows = append(desktopRows, rowMinimizeToTray)
 						settingSection(
 							"桌面行为",
-							"控制窗口关闭与系统托盘驻留策略",
-							rowMinimizeToTray,
+							"控制开机自启、窗口关闭与系统托盘驻留策略",
+							desktopRows...,
 						)
 						settingSection(
 							"日志滚动策略",
@@ -1055,7 +1095,31 @@ func (m *Model) saveSettings(resetDefault bool) {
 		m.setBanner("配置校验失败: "+err.Error(), true)
 		return
 	}
+	prevCfg := m.deps.Config
+	prevAutoStart := prevCfg != nil && prevCfg.App.AutoStart
+	autoStartChanged := prevCfg == nil || next.App.AutoStart != prevAutoStart
+	autoStartSynced := false
+	if autoStartChanged && m.deps.SetAutoStart != nil {
+		if err := m.deps.SetAutoStart(next.App.AutoStart); err != nil {
+			if resetDefault && prevCfg != nil {
+				m.settings.loadFromConfig(prevCfg)
+			} else {
+				m.settings.autoStart = prevAutoStart
+			}
+			m.setBanner("设置开机自动启动失败: "+err.Error(), true)
+			return
+		}
+		autoStartSynced = true
+	}
 	if err := m.deps.SaveConfig(m.deps.ConfigPath, next); err != nil {
+		if autoStartSynced {
+			_ = m.deps.SetAutoStart(prevAutoStart)
+			if resetDefault && prevCfg != nil {
+				m.settings.loadFromConfig(prevCfg)
+			} else {
+				m.settings.autoStart = prevAutoStart
+			}
+		}
 		m.setBanner("保存配置文件失败: "+err.Error(), true)
 		return
 	}

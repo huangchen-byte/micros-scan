@@ -78,6 +78,8 @@ type HTTPConfig struct {
 
 // AppConfig controls desktop application lifecycle behavior.
 type AppConfig struct {
+	AutoStart      bool `toml:"auto_start"`
+	StartMinimized bool `toml:"start_minimized"`
 	MinimizeToTray bool `toml:"minimize_to_tray"`
 	DarkMode       bool `toml:"dark_mode"`
 }
@@ -200,6 +202,8 @@ func Default() *Config {
 			MaxFileMB:   10,
 		},
 		App: AppConfig{
+			AutoStart:      true,
+			StartMinimized: true,
 			MinimizeToTray: true,
 		},
 		Logging: LoggingConfig{

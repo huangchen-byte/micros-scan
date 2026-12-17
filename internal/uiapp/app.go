@@ -59,6 +59,7 @@ type Deps struct {
 	LogBuffer      *logging.RingBuffer
 	Platform       PlatformOps
 	SaveConfig     func(path string, cfg *config.Config) error
+	SetAutoStart   func(enabled bool) error
 	TestUploadURL  func(ctx context.Context, targetURL string, connectTimeout, readTimeout time.Duration) (uploader.ProbeResult, error)
 	OnConfigChange func(cfg *config.Config)
 	OnInvalidate   func()

@@ -606,6 +606,101 @@ func TestSettingsTabSaveValidationAndPersistence(t *testing.T) {
 	}
 }
 
+func TestSettingsAutoStartToggleVisibilityAndRollback(t *testing.T) {
+	cfg := config.Default()
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	mon := &fakeMonitor{}
+
+	var autoStartCalls []bool
+	var autoStartErr error
+	saveCalls := 0
+
+	model := NewModel(Deps{
+		Config:     cfg,
+		ConfigPath: cfgPath,
+		Manager:    mon,
+		HTTP:       &fakeHTTP{},
+		Platform:   &fakePlatform{},
+		SetAutoStart: func(enabled bool) error {
+			autoStartCalls = append(autoStartCalls, enabled)
+			return autoStartErr
+		},
+		SaveConfig: func(path string, c *config.Config) error {
+			saveCalls++
+			return config.Save(path, c)
+		},
+	})
+	driver := openHeadless(t, model)
+
+	clickControl(t, driver, "配置管理")
+	clickControl(t, driver, "桌面与日志")
+
+	if !hasText(driver, "开机自动启动") || !hasText(driver, "开机启动时最小化到托盘") {
+		t.Fatal("expected both autostart switches visible by default")
+	}
+
+	// Disable autostart: setter called, sub-option hidden, persisted as false.
+	clickControl(t, driver, "开机自动启动")
+	if len(autoStartCalls) != 1 || autoStartCalls[0] != false {
+		t.Fatalf("expected SetAutoStart(false) called once, got %v", autoStartCalls)
+	}
+	if mon.updatedCfg == nil || mon.updatedCfg.App.AutoStart {
+		t.Fatalf("expected app.auto_start persisted as false, got %+v", mon.updatedCfg)
+	}
+	if hasText(driver, "开机启动时最小化到托盘") {
+		t.Fatal("expected start-minimized sub-option hidden when autostart is disabled")
+	}
+
+	// Re-enable autostart: sub-option reappears and can be toggled independently.
+	clickControl(t, driver, "开机自动启动")
+	if len(autoStartCalls) != 2 || autoStartCalls[1] != true {
+		t.Fatalf("expected SetAutoStart(true) called second, got %v", autoStartCalls)
+	}
+	if !hasText(driver, "开机启动时最小化到托盘") {
+		t.Fatal("expected start-minimized sub-option visible after re-enabling autostart")
+	}
+	clickControl(t, driver, "开机启动时最小化到托盘")
+	if mon.updatedCfg.App.StartMinimized != false {
+		t.Fatalf("expected app.start_minimized toggled to false, got %v", mon.updatedCfg.App.StartMinimized)
+	}
+	if len(autoStartCalls) != 2 {
+		t.Fatalf("toggling start_minimized should not call SetAutoStart again, got %v", autoStartCalls)
+	}
+
+	// Simulate OS autostart write failure: switch rolls back, config is not saved, banner shows error.
+	saveCallsBefore := saveCalls
+	autoStartErr = errors.New("registry access denied")
+	clickControl(t, driver, "开机自动启动")
+	if len(autoStartCalls) != 3 || autoStartCalls[2] != false {
+		t.Fatalf("expected SetAutoStart(false) attempt, got %v", autoStartCalls)
+	}
+	if saveCalls != saveCallsBefore {
+		t.Fatalf("expected SaveConfig not called on SetAutoStart failure, calls went from %d to %d", saveCallsBefore, saveCalls)
+	}
+	if !model.settings.autoStart || !model.deps.Config.App.AutoStart {
+		t.Fatal("expected autoStart switch and config rolled back to true on failure")
+	}
+	if !hasText(driver, "开机启动时最小化到托盘") {
+		t.Fatal("expected start-minimized sub-option to remain visible after rollback")
+	}
+	if !hasLabel(driver, "设置开机自动启动失败") {
+		t.Fatal("expected error banner on SetAutoStart failure")
+	}
+
+	// Cross-category search locates 开机自动启动.
+	autoStartErr = nil
+	clickControl(t, driver, "搜索配置项")
+	if err := driver.Type("开机自动启动"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if !hasText(driver, "搜索结果 (1 项)") || !hasText(driver, "开机自动启动") {
+		t.Fatal("expected cross-category search to locate 开机自动启动")
+	}
+}
+
 func TestLogsTabFilterAndClear(t *testing.T) {
 	ring := logging.NewRingBuffer(50)
 	ring.Append(logging.Entry{

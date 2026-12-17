@@ -30,11 +30,17 @@ func TestLoadCreatesDefaultAndRoundTrips(t *testing.T) {
 	if cfg.Listen.UploadPort != DefaultUploadPort || cfg.Listen.UploadPath != DefaultUploadPath {
 		t.Fatalf("unexpected upload defaults: port=%d path=%q", cfg.Listen.UploadPort, cfg.Listen.UploadPath)
 	}
+	if !cfg.App.AutoStart || !cfg.App.StartMinimized || !cfg.App.MinimizeToTray {
+		t.Fatalf("unexpected app defaults: auto_start=%v start_minimized=%v minimize_to_tray=%v",
+			cfg.App.AutoStart, cfg.App.StartMinimized, cfg.App.MinimizeToTray)
+	}
 
 	cfg.Listen.ReadPath = filepath.Join(dir, "watch")
 	cfg.Listen.UploadURL = "http://127.0.0.1:8080/upload"
 	cfg.Listen.UploadRetryCount = 5
 	cfg.HTTP.Enabled = true
+	cfg.App.AutoStart = false
+	cfg.App.StartMinimized = false
 	if err := Save(cfgPath, cfg); err != nil {
 		t.Fatalf("Save failed: %v", err)
 	}
@@ -46,8 +52,31 @@ func TestLoadCreatesDefaultAndRoundTrips(t *testing.T) {
 	if reloaded.Listen.ReadPath != cfg.Listen.ReadPath ||
 		reloaded.Listen.UploadURL != cfg.Listen.UploadURL ||
 		reloaded.Listen.UploadRetryCount != 5 ||
-		!reloaded.HTTP.Enabled {
+		!reloaded.HTTP.Enabled ||
+		reloaded.App.AutoStart ||
+		reloaded.App.StartMinimized {
 		t.Fatalf("roundtrip mismatch: %+v", reloaded)
+	}
+}
+
+func TestLoadLegacyConfigDefaultsAutoStartEnabled(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "legacy.toml")
+	legacyTOML := "[app]\nminimize_to_tray = false\n"
+	if err := os.WriteFile(cfgPath, []byte(legacyTOML), 0o644); err != nil {
+		t.Fatalf("write legacy config failed: %v", err)
+	}
+
+	cfg, _, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load legacy config failed: %v", err)
+	}
+	if !cfg.App.AutoStart || !cfg.App.StartMinimized {
+		t.Fatalf("expected missing autostart fields to default to true, got auto_start=%v start_minimized=%v",
+			cfg.App.AutoStart, cfg.App.StartMinimized)
+	}
+	if cfg.App.MinimizeToTray {
+		t.Fatal("expected explicit minimize_to_tray = false to be preserved")
 	}
 }
 

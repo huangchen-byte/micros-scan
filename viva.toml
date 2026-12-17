@@ -1,7 +1,7 @@
 [app]
 name = "Micros Scan"
 id = "dev.micros.scan"
-version = "0.1.10"
+version = "0.1.11"
 executable = "micros-scan"
 package = "./cmd/micros-scan"
 icon = "assets/icon.png"

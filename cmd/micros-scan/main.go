@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/vivaui/viva/ui/desktop"
 
 	"micros-scan/assets"
+	"micros-scan/internal/autostart"
 	"micros-scan/internal/config"
 	"micros-scan/internal/httpserver"
 	"micros-scan/internal/logging"
@@ -110,9 +112,11 @@ func (r *runtimeStack) shutdown() {
 func main() {
 	configPath := flag.String("config", "", "指定 TOML 配置文件路径")
 	headless := flag.Bool("headless", false, "以无头命令行模式运行（不启动桌面窗口）")
+	autoStartLaunch := flag.Bool("autostart", false, "由操作系统开机自启拉起")
 	flag.Parse()
 
-	rt, err := initRuntime(*configPath)
+	customConfigPath := strings.TrimSpace(*configPath)
+	rt, err := initRuntime(customConfigPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "启动失败: %v\n", err)
 		os.Exit(1)
@@ -122,7 +126,7 @@ func main() {
 		runHeadless(rt)
 		return
 	}
-	runDesktop(rt)
+	runDesktop(rt, *autoStartLaunch, customConfigPath)
 }
 
 func runHeadless(rt *runtimeStack) {
@@ -147,9 +151,16 @@ func runHeadless(rt *runtimeStack) {
 	logger.Info("收到退出信号，正在优雅关闭...")
 }
 
-func runDesktop(rt *runtimeStack) {
+func runDesktop(rt *runtimeStack, autoStartLaunch bool, customConfigPath string) {
 	defer rt.shutdown()
 	logger := rt.logMgr.Logger
+
+	autoMgr := autostart.NewManager()
+	if skipped, err := autoMgr.SyncOnStartup(rt.cfg.App.AutoStart, customConfigPath); err != nil {
+		logger.Warn("同步开机自动启动配置失败", slog.Any("error", err))
+	} else if skipped {
+		logger.Debug("开发或临时目录进程跳过同步开机自动启动")
+	}
 
 	if rt.cfg.HTTP.Enabled {
 		if err := rt.httpSrv.Start(rt.cfg.HTTP); err != nil {
@@ -169,6 +180,9 @@ func runDesktop(rt *runtimeStack) {
 		Pipeline:   rt.pipeline,
 		HTTP:       rt.httpSrv,
 		LogBuffer:  rt.logMgr.Ring,
+		SetAutoStart: func(enabled bool) error {
+			return autoMgr.Apply(enabled, customConfigPath)
+		},
 		OnConfigChange: func(next *config.Config) {
 			rt.shutdownMu.Lock()
 			rt.cfg = next.Clone()
@@ -263,6 +277,11 @@ func runDesktop(rt *runtimeStack) {
 			}
 		} else {
 			trayReady = true
+		}
+
+		if autoStartLaunch && rt.cfg.App.StartMinimized && trayReady && win != nil {
+			win.Hide()
+			logger.Info("开机自启已最小化至系统托盘")
 		}
 
 		return nil
