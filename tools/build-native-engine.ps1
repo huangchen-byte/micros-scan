@@ -99,6 +99,8 @@ if (-not (Get-ChildItem -Path $OpenCVInstall -Filter "OpenCVConfig.cmake" -Recur
         "-DWITH_OPENCL=OFF",
         "-DWITH_IPP=OFF",
         "-DWITH_ITT=OFF",
+        "-DWITH_CAROTENE=OFF",
+        "-DCMAKE_CXX_FLAGS=-D_USE_MATH_DEFINES",
         "-DWITH_EIGEN=OFF",
         "-DWITH_LAPACK=OFF",
         "-DWITH_WEBP=OFF",

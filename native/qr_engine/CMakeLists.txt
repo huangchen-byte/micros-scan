@@ -4,6 +4,10 @@ project(qr_engine LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+if(UNIX)
+    find_package(Iconv QUIET)
+endif()
+
 find_package(OpenCV REQUIRED COMPONENTS core imgproc dnn objdetect wechat_qrcode)
 
 add_library(qr_engine STATIC

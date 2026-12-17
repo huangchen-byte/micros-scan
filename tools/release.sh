@@ -104,8 +104,8 @@ build_program() {
 		fi
 
 		if command -v garble >/dev/null 2>&1; then
-			echo "--> [$target/$arch] garble build (GOGARBLE=micros-scan/...)"
-			GOOS="$target" GOARCH="$arch" GOGARBLE="micros-scan/..." \
+			echo "--> [$target/$arch] garble build (GOGARBLE=micros-scan)"
+			GOOS="$target" GOARCH="$arch" GOGARBLE="micros-scan" \
 				garble -literals -tiny build "${build_flags[@]}" ./cmd/micros-scan
 		else
 			echo "--> [$target/$arch] go build (garble not installed)"
