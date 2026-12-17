@@ -13,7 +13,29 @@ const (
 	prefixUploadSuccess = "upload_success_"
 	prefixUploadFailed  = "upload_failed_"
 	prefixError         = "error_"
+
+	// SubdirUploadError stores images whose remote upload failed.
+	SubdirUploadError = "upload_error"
+	// SubdirOCRError stores images that failed decoding or barcode/QR recognition.
+	SubdirOCRError = "ocr_error"
 )
+
+// ArchiveDir returns the destination directory under backPath for the given task status.
+// Returns empty string when backPath is blank.
+func ArchiveDir(backPath string, status TaskStatus) string {
+	base := strings.TrimSpace(backPath)
+	if base == "" {
+		return ""
+	}
+	switch status {
+	case StatusFailed:
+		return filepath.Join(base, SubdirUploadError)
+	case StatusError:
+		return filepath.Join(base, SubdirOCRError)
+	default:
+		return base
+	}
+}
 
 // stripArchivePrefix removes any known status prefix from an archived file name
 // so retries preserve the clean original filename.

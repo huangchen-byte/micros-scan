@@ -1,14 +1,105 @@
 package uiapp
 
 import (
-	"context"
 	"fmt"
+	"os"
+	"strings"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/pagination"
 
 	"micros-scan/internal/service"
+	"micros-scan/internal/watcher"
 )
+
+const defaultListPageSize = 10
+
+var listPageSizeOptions = []int{10, 20, 50, 100}
+
+var zhPaginationLabels = pagination.Labels{
+	Previous: "上一页",
+	Next:     "下一页",
+	Total:    "共",
+	GoTo:     "跳至页码",
+	PerPage:  "每页条数",
+}
+
+func paginateSlice[T any](items []T, page, pageSize int) ([]T, int, int) {
+	if pageSize <= 0 {
+		pageSize = defaultListPageSize
+	}
+	totalPages := max((len(items)+pageSize-1)/pageSize, 1)
+	if page < 1 {
+		page = 1
+	}
+	if page > totalPages {
+		page = totalPages
+	}
+	start := (page - 1) * pageSize
+	if start >= len(items) {
+		return nil, page, totalPages
+	}
+	end := min(start+pageSize, len(items))
+	return items[start:end], page, totalPages
+}
+
+func renderPaginationFooter(label string, pager *pagination.State, total int) {
+	if total <= 0 {
+		return
+	}
+	if pager.PageSize <= 0 {
+		pager.PageSize = defaultListPageSize
+	}
+	prevSize := pager.PageSize
+	prevPage := max(pager.Page, 1)
+
+	ui.Row().
+		FillWidth().
+		PadX(settingRowPadX).
+		PadY(10).
+		Items(ui.Center).
+		Gap(12).
+		Children(func() {
+			ui.Text(fmt.Sprintf("共 %d 条", total)).FontSize(settingDescFontSize).Muted().Shrink(0)
+			ui.Spacer()
+			pagination.View(label, pager, pagination.Spec{
+				Total:     total,
+				ShowTotal: false,
+				Labels:    zhPaginationLabels,
+			})
+			if ui.Select(
+				&pager.PageSize,
+				listPageSizeOptions,
+				func(v int) string { return fmt.Sprintf("%d 条/页", v) },
+			).Width(104).Label(label + "每页条数").Changed() {
+				first := (prevPage - 1) * prevSize
+				totalPages := max((total+pager.PageSize-1)/pager.PageSize, 1)
+				pager.Page = min(first/pager.PageSize+1, totalPages)
+			}
+		})
+}
+
+func renderSuccessPill(label string) {
+	theme := ui.PageTheme()
+	bg := theme.Success
+	if theme.Background.Red < 0.5 {
+		bg.Alpha = 0.20
+	} else {
+		bg.Alpha = 0.12
+	}
+	ui.Row().
+		PadX(9).
+		PadY(2).
+		Radius(999).
+		Background(bg).
+		Items(ui.Center).
+		Shrink(0).
+		Children(func() {
+			ui.Text(label).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(theme.Success)
+		})
+}
 
 func (m *Model) renderDashboard() {
 	var records []service.TaskRecord
@@ -25,20 +116,15 @@ func (m *Model) renderDashboard() {
 			"运行控制与目录",
 			m.engineSummaryText(),
 			func() {
-				if running {
+				if m.monitorStopping.Load() {
+					ui.Button("停止中...").Danger().Disabled(true)
+				} else if running {
 					if ui.Button("停止监控").Danger().Clicked() {
-						m.deps.Manager.Stop()
-						m.clearErrorBanner()
+						m.StopMonitor()
 					}
 				} else {
 					if ui.Button("开始监控").Primary().Clicked() {
-						if m.deps.Manager == nil {
-							m.setBanner("监控服务未初始化", true)
-						} else if err := m.deps.Manager.Start(context.Background()); err != nil {
-							m.setBanner("启动监控失败: "+err.Error(), true)
-						} else {
-							m.clearErrorBanner()
-						}
+						m.StartMonitor()
 					}
 				}
 			},
@@ -79,50 +165,155 @@ func (m *Model) renderDashboard() {
 				)
 			},
 			func() {
-				settingInfoRow(
-					settingRowMeta{
-						Title:       "上传接口",
-						Description: "识别完成后自动上传图片与编码的远程地址",
-					},
-					m.deps.Config.Listen.EffectiveUploadURL(),
-					"未配置",
-				)
+				m.renderUploadStatusRow()
 			},
 		)
 
 		// Stat summary strip
+		dirRemaining := m.listenDirRemainingCount()
 		ui.Row().FillWidth().Gap(10).Children(func() {
-			renderStatCard("总处理", stats.Total, ui.PageTheme().Foreground)
-			renderStatCard("上传成功", stats.Success, ui.PageTheme().Success)
-			renderStatCard("上传失败", stats.Failed, ui.PageTheme().Danger)
-			renderStatCard("识别异常", stats.Error, ui.PageTheme().Danger)
-			renderStatCard("队列待处理", stats.InQueue, ui.PageTheme().Foreground)
+			renderStatCard("总处理", "本次运行期间已处理完成的图片总数（上传成功 + 上传失败 + 识别异常）。", stats.Total, ui.PageTheme().Foreground, nil)
+			renderStatCard("上传成功", "识别出二维码或条码，且成功上传至远程接口的图片数量。", stats.Success, ui.PageTheme().Success, func() {
+				m.openDashboardDir(m.deps.Config.Listen.BackPath, "上传成功目录", true)
+			})
+			renderStatCard("上传失败", "已识别出编码，但远程接口上传失败的图片数量（可在下方记录中重试）。", stats.Failed, ui.PageTheme().Danger, func() {
+				m.openDashboardDir(service.ArchiveDir(m.deps.Config.Listen.BackPath, service.StatusFailed), "上传失败目录", true)
+			})
+			renderStatCard("识别异常", "图片读取失败、解析异常或未识别到二维码与条码的图片数量。", stats.Error, ui.PageTheme().Danger, func() {
+				m.openDashboardDir(service.ArchiveDir(m.deps.Config.Listen.BackPath, service.StatusError), "识别异常目录", true)
+			})
+			renderStatCard("队列待处理", "已进入内存处理队列、等待或正在被 Worker 识别上传的图片数量。", stats.InQueue, ui.PageTheme().Foreground, nil)
+			renderStatCard("目录剩余", "当前监听目录中剩余的、符合允许扩展名的待处理图片文件数量。", dirRemaining, ui.PageTheme().Foreground, func() {
+				m.openDashboardDir(m.deps.Config.Listen.ReadPath, "监听目录", false)
+			})
 		})
 
 		// Section 2: Recent task records
-		settingSection(
-			fmt.Sprintf("最近处理记录 (%d)", len(records)),
-			"支持对上传失败或未识别的归档文件一键重新处理",
+		recordFilters := []string{
+			"",
+			string(service.StatusSuccess),
+			string(service.StatusFailed),
+			string(service.StatusError),
+		}
+		recordFilterLabel := func(v string) string {
+			switch service.TaskStatus(v) {
+			case service.StatusSuccess:
+				return "上传成功"
+			case service.StatusFailed:
+				return "上传失败"
+			case service.StatusError:
+				return "识别异常"
+			default:
+				return "全部"
+			}
+		}
+		filteredRecords := records
+		if m.recordStatusFilter != "" {
+			filteredRecords = make([]service.TaskRecord, 0, len(records))
+			for _, r := range records {
+				if string(r.Status) == m.recordStatusFilter {
+					filteredRecords = append(filteredRecords, r)
+				}
+			}
+		}
+		pageRecords, currentPage, _ := paginateSlice(filteredRecords, m.recordsPager.Page, m.recordsPager.PageSize)
+		m.recordsPager.Page = currentPage
+
+		sectionTitle := fmt.Sprintf("最近处理记录 (%d)", len(records))
+		if m.recordStatusFilter != "" {
+			sectionTitle = fmt.Sprintf("最近处理记录 (%d / %d)", len(filteredRecords), len(records))
+		}
+		settingSectionWithTooltip(
+			sectionTitle,
+			"仅在内存中保留最近 500 条处理记录，超出后自动淘汰最早记录，且不落盘存储（重启程序后清空）；完整处理日志已同步写入本地日志目录。",
+			"支持按处理状态筛选与分页浏览，展示处理结果明细",
 			func() {
-				if len(records) == 0 {
+				if settingChoiceRow(
+					settingRowMeta{
+						Title:       "处理状态筛选",
+						Description: "按处理结果筛选最近处理记录，支持自定义每页展示条数。",
+					},
+					&m.recordStatusFilter,
+					recordFilters,
+					recordFilterLabel,
+				) {
+					m.recordsPager.Page = 1
+				}
+			},
+			func() {
+				if len(filteredRecords) == 0 {
+					emptyMsg := "暂无处理记录，启动监控并向监听目录投放图片后将在此实时显示。"
+					if len(records) > 0 {
+						emptyMsg = "当前筛选条件下暂无处理记录。"
+					}
 					ui.Row().FillWidth().PadX(settingRowPadX).PadY(18).Children(func() {
-						ui.Text("暂无处理记录，启动监控并向监听目录投放图片后将在此实时显示。").FontSize(settingDescFontSize).Muted()
+						ui.Text(emptyMsg).FontSize(settingDescFontSize).Muted()
 					})
 					return
 				}
 				ui.Column().FillWidth().Children(func() {
 					first := true
-					ui.Each(records, func(r service.TaskRecord) string { return r.ID }, func(r service.TaskRecord) {
+					ui.Each(pageRecords, func(r service.TaskRecord) string { return r.ID }, func(r service.TaskRecord) {
 						if !first {
 							ui.Divider()
 						}
 						first = false
 						m.renderRecordRow(r)
 					})
+					ui.Divider()
+					renderPaginationFooter("最近处理记录分页", &m.recordsPager, len(filteredRecords))
 				})
 			},
 		)
 	})
+}
+
+func (m *Model) renderUploadStatusRow() {
+	testBusy, testHasRes, testOK, testMsg := m.snapshotUploadTestState()
+	hasURL := m.deps.Config != nil && strings.TrimSpace(m.deps.Config.Listen.EffectiveUploadURL()) != ""
+
+	settingRow(
+		settingRowMeta{
+			Title:       "上传接口状态",
+			Description: "检测远程上传接口连通性并实时反馈可用状态",
+		},
+		func() {
+			theme := ui.PageTheme()
+			switch {
+			case !hasURL:
+				ui.Badge("未配置").Secondary()
+			case testBusy:
+				ui.Badge("检测中...").Secondary()
+			case testHasRes && testOK:
+				ui.Badge("接口可用").Success()
+			case testHasRes && !testOK:
+				ui.Badge("连接异常").Danger()
+			default:
+				ui.Badge("未检测").Secondary()
+			}
+
+			if testHasRes && testMsg != "" && !testBusy {
+				msgColor := theme.Success
+				if !testOK {
+					msgColor = theme.Danger
+				}
+				ui.Wrap(testMsg).FontSize(settingDescFontSize).Color(msgColor).MaxWidth(300).TextEnd()
+			}
+
+			testLabel := "测试"
+			if testBusy {
+				testLabel = "测试中..."
+			}
+			if ui.Button(testLabel).Outline().Small().Disabled(testBusy).Clicked() {
+				m.triggerUploadURLTest()
+			}
+			if ui.Button("配置接口").Outline().Small().Clicked() {
+				m.activeTab = TabSettings
+				m.settings.activeCategory = settingsCatListen
+				m.settings.searchQuery = ""
+			}
+		},
+	)
 }
 
 func (m *Model) engineSummaryText() string {
@@ -130,10 +321,74 @@ func (m *Model) engineSummaryText() string {
 	if m.deps.Pipeline != nil && m.deps.Pipeline.QR() != nil {
 		qrMsg = m.deps.Pipeline.QR().StatusMessage()
 	}
-	return fmt.Sprintf("二维码引擎: %s | 轮询间隔: %dms", qrMsg, m.deps.Config.Listen.PollIntervalMS)
+	return fmt.Sprintf("识别引擎: %s | 轮询间隔: %dms", qrMsg, m.deps.Config.Listen.PollIntervalMS)
 }
 
-func renderStatCard(label string, value int64, accent ui.Color) {
+func (m *Model) listenDirRemainingCount() int64 {
+	if m.deps.Config == nil {
+		return 0
+	}
+	dir := strings.TrimSpace(m.deps.Config.Listen.ReadPath)
+	if dir == "" {
+		m.dirCount.mu.Lock()
+		m.dirCount.dir = ""
+		m.dirCount.extKey = ""
+		m.dirCount.count = 0
+		m.dirCount.lastChecked = time.Now()
+		m.dirCount.mu.Unlock()
+		return 0
+	}
+	exts := append([]string(nil), m.deps.Config.Listen.AllowedExtensions...)
+	extKey := strings.Join(exts, ",")
+
+	m.dirCount.mu.Lock()
+	count := m.dirCount.count
+	needRefresh := !m.dirCount.busy && (m.dirCount.dir != dir || m.dirCount.extKey != extKey || time.Since(m.dirCount.lastChecked) >= 500*time.Millisecond)
+	if m.dirCount.dir != dir || m.dirCount.extKey != extKey {
+		count = 0
+	}
+	if needRefresh {
+		m.dirCount.busy = true
+	}
+	m.dirCount.mu.Unlock()
+
+	if needRefresh {
+		invalidate := m.deps.OnInvalidate
+		go func() {
+			n := watcher.CountMatchingFiles(dir, exts)
+			m.dirCount.mu.Lock()
+			changed := m.dirCount.count != n || m.dirCount.dir != dir || m.dirCount.extKey != extKey
+			m.dirCount.dir = dir
+			m.dirCount.extKey = extKey
+			m.dirCount.count = n
+			m.dirCount.lastChecked = time.Now()
+			m.dirCount.busy = false
+			m.dirCount.mu.Unlock()
+			if changed && invalidate != nil {
+				invalidate()
+			}
+		}()
+	}
+	return count
+}
+
+func (m *Model) openDashboardDir(targetDir, label string, ensureDir bool) {
+	if m.deps.Platform == nil {
+		return
+	}
+	dir := strings.TrimSpace(targetDir)
+	if ensureDir && dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			m.setBanner("打开"+label+"失败: "+err.Error(), true)
+			return
+		}
+	}
+	if err := m.deps.Platform.OpenFolder(dir); err != nil {
+		m.setBanner("打开"+label+"失败: "+err.Error(), true)
+	}
+}
+
+func renderStatCard(label, tooltip string, value int64, accent ui.Color, onClick func()) {
 	theme := ui.PageTheme()
 	rim := theme.Foreground
 	rim.Alpha *= 0.12
@@ -148,8 +403,41 @@ func renderStatCard(label string, value int64, accent ui.Color) {
 		Border(1, rim).
 		Radius(theme.Metrics.RadiusSurface + 2).
 		Children(func() {
-			ui.Text(label).FontSize(settingDescFontSize).Muted()
-			ui.Text(fmt.Sprintf("%d", value)).FontSize(22).Weight(gfx.WeightSemibold).Color(accent)
+			ui.Row().Items(ui.Center).Gap(4).Children(func() {
+				ui.Text(label).FontSize(settingDescFontSize).Muted()
+				if tooltip != "" {
+					ui.Icon(settingHelpIcon).
+						Size(13, 13).
+						Muted().
+						HitWith(ui.ID(), label+"说明", gfx.HitOptions{SkipFocus: true}).
+						HitOutset(4, 4, 4, 4).
+						Hover(ui.Look{}.Color(theme.Foreground)).
+						Tooltip(tooltip).
+						TooltipOn(ui.TooltipBottom)
+				}
+			})
+			if onClick != nil {
+				btn := ui.ButtonBase("打开" + label + "目录").
+					Tooltip("点击打开" + label + "对应文件夹").
+					TooltipOn(ui.TooltipBottom)
+				if btn.Children(func() {
+					ui.Column().Gap(2).Items(ui.Stretch).Children(func() {
+						ui.Text(fmt.Sprintf("%d", value)).FontSize(22).Weight(gfx.WeightSemibold).Color(accent)
+						ui.Container().
+							FillWidth().
+							Height(2).
+							Radius(1).
+							Background(accent).
+							Opacity(0.55).
+							StateFrom(btn).
+							Hover(ui.Look{}.Opacity(1))
+					})
+				}).Clicked() {
+					onClick()
+				}
+			} else {
+				ui.Text(fmt.Sprintf("%d", value)).FontSize(22).Weight(gfx.WeightSemibold).Color(accent)
+			}
 		})
 }
 
@@ -157,7 +445,7 @@ func (m *Model) renderRecordRow(r service.TaskRecord) {
 	ui.Row().FillWidth().PadX(settingRowPadX).PadY(12).Items(ui.Center).Gap(12).Children(func() {
 		switch r.Status {
 		case service.StatusSuccess:
-			ui.Badge("成功").Success()
+			renderSuccessPill("成功")
 		case service.StatusFailed:
 			ui.Badge("上传失败").Danger()
 		default:
@@ -184,15 +472,5 @@ func (m *Model) renderRecordRow(r service.TaskRecord) {
 				ui.Text(title).FontSize(13).Weight(gfx.WeightSemibold).Ellipsis()
 				ui.Text(detail).FontSize(settingDescFontSize).Muted().Ellipsis()
 			})
-
-		if r.Status != service.StatusSuccess && r.ArchivePath != "" {
-			if ui.Button("重试").Outline().Small().Clicked() {
-				if err := m.deps.Manager.RetryRecord(r.ID); err != nil {
-					m.setBanner("重试任务失败: "+err.Error(), true)
-				} else {
-					m.clearErrorBanner()
-				}
-			}
-		}
 	})
 }

@@ -66,11 +66,11 @@ func (m *Model) renderDebugView() {
 		case debugModePipeline:
 			return "双引擎流水线 (QR 优先 -> 条码兜底)"
 		case debugModeQRSingle:
-			return "WeChatQRCode 单码识别 (带角点)"
+			return "识别引擎单码识别 (带角点)"
 		case debugModeQRDedup:
-			return "WeChatQRCode 多码识别并去重"
+			return "识别引擎多码识别并去重"
 		case debugModeQRRegion:
-			return "WeChatQRCode 区域裁剪多码识别"
+			return "识别引擎区域裁剪多码识别"
 		case debugModeBarcode:
 			return "ZXing 一维条码区域识别"
 		default:
@@ -160,7 +160,7 @@ func (m *Model) renderDebugView() {
 				settingSelectRow(
 					settingRowMeta{
 						Title:       "识别模式",
-						Description: "选择双引擎流水线、WeChatQRCode 专项接口或一维条码区域解码。",
+						Description: "选择双引擎流水线、识别引擎专项接口或一维条码区域解码。",
 					},
 					&m.debug.mode,
 					modes,
@@ -290,7 +290,7 @@ func (m *Model) runDebugRecognize() {
 	case debugModeQRSingle:
 		qr := m.deps.Pipeline.QR()
 		if qr == nil || !qr.Available() {
-			m.debug.lastErr = "WeChatQRCode 引擎未就绪"
+			m.debug.lastErr = "识别引擎未就绪"
 			return
 		}
 		res, err := qr.DecodeWithPoints(img)
@@ -308,7 +308,7 @@ func (m *Model) runDebugRecognize() {
 	case debugModeQRDedup:
 		qr := m.deps.Pipeline.QR()
 		if qr == nil || !qr.Available() {
-			m.debug.lastErr = "WeChatQRCode 引擎未就绪"
+			m.debug.lastErr = "识别引擎未就绪"
 			return
 		}
 		raw, err := qr.DecodeAllWithPoints(img)
@@ -327,7 +327,7 @@ func (m *Model) runDebugRecognize() {
 	case debugModeQRRegion:
 		qr := m.deps.Pipeline.QR()
 		if qr == nil || !qr.Available() {
-			m.debug.lastErr = "WeChatQRCode 引擎未就绪"
+			m.debug.lastErr = "识别引擎未就绪"
 			return
 		}
 		res, err := qr.DecodeFromImageWithPoints(img, x, y, w, h)

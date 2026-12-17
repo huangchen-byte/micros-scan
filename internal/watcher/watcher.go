@@ -45,17 +45,7 @@ func New(opts Options) *Watcher {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	allowed := make(map[string]struct{}, len(opts.AllowedExtensions))
-	for _, ext := range opts.AllowedExtensions {
-		norm := strings.ToLower(strings.TrimSpace(ext))
-		if norm == "" {
-			continue
-		}
-		if !strings.HasPrefix(norm, ".") {
-			norm = "." + norm
-		}
-		allowed[norm] = struct{}{}
-	}
+	allowed := normalizeAllowedExtensions(opts.AllowedExtensions)
 	return &Watcher{
 		opts:       opts,
 		allowedExt: allowed,
@@ -81,11 +71,9 @@ func (w *Watcher) Start(ctx context.Context) error {
 
 	if !w.opts.ScanExistingOnStart {
 		w.recordBaseline()
-	} else {
-		w.scanOnce(runCtx)
 	}
 
-	go w.loop(runCtx)
+	go w.loop(runCtx, w.opts.ScanExistingOnStart)
 	return nil
 }
 
@@ -112,8 +100,11 @@ func (w *Watcher) MarkDone(path string) {
 	w.mu.Unlock()
 }
 
-func (w *Watcher) loop(ctx context.Context) {
+func (w *Watcher) loop(ctx context.Context, scanImmediately bool) {
 	defer close(w.done)
+	if scanImmediately {
+		w.scanOnce(ctx)
+	}
 	ticker := time.NewTicker(w.opts.PollInterval)
 	defer ticker.Stop()
 
@@ -195,6 +186,25 @@ func (w *Watcher) scanOnce(ctx context.Context) {
 }
 
 func (w *Watcher) matchEntry(entry os.DirEntry) bool {
+	return matchDirEntry(entry, w.allowedExt)
+}
+
+func normalizeAllowedExtensions(exts []string) map[string]struct{} {
+	allowed := make(map[string]struct{}, len(exts))
+	for _, ext := range exts {
+		norm := strings.ToLower(strings.TrimSpace(ext))
+		if norm == "" {
+			continue
+		}
+		if !strings.HasPrefix(norm, ".") {
+			norm = "." + norm
+		}
+		allowed[norm] = struct{}{}
+	}
+	return allowed
+}
+
+func matchDirEntry(entry os.DirEntry, allowedExt map[string]struct{}) bool {
 	if entry.IsDir() {
 		return false
 	}
@@ -208,12 +218,33 @@ func (w *Watcher) matchEntry(entry os.DirEntry) bool {
 			return false
 		}
 	}
-	if len(w.allowedExt) == 0 {
+	if len(allowedExt) == 0 {
 		return true
 	}
 	ext := strings.ToLower(filepath.Ext(name))
-	_, ok := w.allowedExt[ext]
+	_, ok := allowedExt[ext]
 	return ok
+}
+
+// CountMatchingFiles returns the number of regular files in dir matching allowedExtensions
+// (using the same filter rules as Watcher, excluding hidden and temporary download files).
+func CountMatchingFiles(dir string, allowedExtensions []string) int64 {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return 0
+	}
+	entries, err := os.ReadDir(trimmed)
+	if err != nil {
+		return 0
+	}
+	allowed := normalizeAllowedExtensions(allowedExtensions)
+	var count int64
+	for _, entry := range entries {
+		if matchDirEntry(entry, allowed) {
+			count++
+		}
+	}
+	return count
 }
 
 // WaitStable waits until path stops changing in size and mtime across consecutive checks

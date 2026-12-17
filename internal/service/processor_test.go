@@ -86,10 +86,15 @@ func TestManagerFullLifecycleArchiveAndRetry(t *testing.T) {
 			return
 		}
 		var body struct {
-			Image  string `json:"image"`
-			Result string `json:"result"`
+			Image      string `json:"image"`
+			Result     string `json:"result"`
+			UploadPath string `json:"uploadPath"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if body.UploadPath != config.DefaultRemoteSavePath {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -108,6 +113,7 @@ func TestManagerFullLifecycleArchiveAndRetry(t *testing.T) {
 	cfg.Listen.StableCheckDelayMS = 10
 	cfg.Listen.StableCheckRetries = 2
 	cfg.Listen.UploadRetryCount = 0
+	cfg.Listen.AllowedExtensions = []string{".png"}
 	cfg.QRCode.Enabled = false
 	cfg.Barcode.Width = 0 // full-image barcode scan
 	cfg.Barcode.Height = 0
@@ -140,25 +146,25 @@ func TestManagerFullLifecycleArchiveAndRetry(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 2. Unrecognizable image -> error_ prefix.
+	// 2. Unrecognizable image -> error_ prefix inside backDir/ocr_error.
 	writeBlankPNG(t, filepath.Join(watchDir, "blank.png"))
 	waitUntil(t, 3*time.Second, func() bool {
 		_, st := mgr.Snapshot()
 		return st.Error == 1
 	})
-	if _, err := os.Stat(filepath.Join(backDir, "error_blank.png")); err != nil {
-		t.Fatalf("expected error_blank.png in backDir: %v", err)
+	if _, err := os.Stat(filepath.Join(backDir, SubdirOCRError, "error_blank.png")); err != nil {
+		t.Fatalf("expected error_blank.png in backDir/%s: %v", SubdirOCRError, err)
 	}
 
-	// 3. Upload failure -> upload_failed_ prefix, then recover via RetryRecord.
+	// 3. Upload failure -> upload_failed_ prefix inside backDir/upload_error, then recover via RetryRecord.
 	failUpload.Store(true)
 	writeBarcodePNG(t, filepath.Join(watchDir, "doc2.png"), "ORDER-202")
 	waitUntil(t, 3*time.Second, func() bool {
 		_, st := mgr.Snapshot()
 		return st.Failed == 1
 	})
-	if _, err := os.Stat(filepath.Join(backDir, "upload_failed_doc2.png")); err != nil {
-		t.Fatalf("expected upload_failed_doc2.png in backDir: %v", err)
+	if _, err := os.Stat(filepath.Join(backDir, SubdirUploadError, "upload_failed_doc2.png")); err != nil {
+		t.Fatalf("expected upload_failed_doc2.png in backDir/%s: %v", SubdirUploadError, err)
 	}
 
 	recs, _ := mgr.Snapshot()
@@ -220,5 +226,141 @@ func TestArchiveDeletesSourceWhenBackPathEmpty(t *testing.T) {
 	}
 	if _, err := os.Stat(src); !os.IsNotExist(err) {
 		t.Fatalf("expected source file deleted when backPath empty")
+	}
+}
+
+func TestManagerStartWithPreExistingFilesDoesNotDeadlock(t *testing.T) {
+	tmp := t.TempDir()
+	watchDir := filepath.Join(tmp, "watch")
+	backDir := filepath.Join(tmp, "back")
+	if err := os.MkdirAll(watchDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	const fileCount = 20
+	for i := 0; i < fileCount; i++ {
+		writeBarcodePNG(t, filepath.Join(watchDir, "pre-"+string(rune('a'+i))+".png"), "PRE-CODE")
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	cfg := config.Default()
+	cfg.Listen.ReadPath = watchDir
+	cfg.Listen.BackPath = backDir
+	cfg.Listen.UploadURL = srv.URL
+	cfg.Listen.PollIntervalMS = 200
+	cfg.Listen.ScanExistingOnStart = true
+	cfg.Listen.StableCheckDelayMS = 10
+	cfg.Listen.StableCheckRetries = 2
+	cfg.Listen.UploadRetryCount = 0
+	cfg.Listen.AllowedExtensions = []string{".png"}
+	cfg.QRCode.Enabled = false
+	cfg.Barcode.Width = 0
+	cfg.Barcode.Height = 0
+
+	barRec := barcode.NewRecognizer(cfg.Barcode.Formats, true, nil)
+	pipeline := recognizer.NewPipeline(nil, barRec, cfg, nil)
+	up := uploader.NewHTTPUploader(nil)
+	mgr := NewManager(cfg, pipeline, up, nil)
+
+	var notifyCount atomic.Int64
+	mgr.SetOnChange(func() {
+		notifyCount.Add(1)
+	})
+
+	if err := mgr.Start(context.Background()); err != nil {
+		t.Fatalf("Manager.Start failed with pre-existing files: %v", err)
+	}
+	defer mgr.Stop()
+
+	waitUntil(t, 5*time.Second, func() bool {
+		_, st := mgr.Snapshot()
+		return st.Success == fileCount
+	})
+	if notifyCount.Load() == 0 {
+		t.Fatal("expected onChange notifications to be invoked")
+	}
+}
+
+func TestManagerStopSkipsQueuedFilesAndReturnsQuickly(t *testing.T) {
+	tmp := t.TempDir()
+	watchDir := filepath.Join(tmp, "watch")
+	backDir := filepath.Join(tmp, "back")
+	if err := os.MkdirAll(watchDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	const fileCount = 25
+	for i := 0; i < fileCount; i++ {
+		writeBarcodePNG(t, filepath.Join(watchDir, "q-"+string(rune('a'+i))+".png"), "Q-CODE")
+	}
+
+	var firstInFlight sync.Once
+	inFlightCh := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		firstInFlight.Do(func() { close(inFlightCh) })
+		// Simulate a 150ms remote upload so only 1-2 items finish while 20+ sit in queue.
+		time.Sleep(150 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	cfg := config.Default()
+	cfg.Listen.ReadPath = watchDir
+	cfg.Listen.BackPath = backDir
+	cfg.Listen.UploadURL = srv.URL
+	cfg.Listen.PollIntervalMS = 200
+	cfg.Listen.ScanExistingOnStart = true
+	cfg.Listen.StableCheckDelayMS = 10
+	cfg.Listen.StableCheckRetries = 1
+	cfg.Listen.UploadRetryCount = 0
+	cfg.Listen.AllowedExtensions = []string{".png"}
+	cfg.Worker.Concurrency = 2
+	cfg.Worker.QueueSize = 100
+	cfg.Worker.ShutdownWaitSec = 30
+	cfg.QRCode.Enabled = false
+	cfg.Barcode.Width = 0
+	cfg.Barcode.Height = 0
+
+	barRec := barcode.NewRecognizer(cfg.Barcode.Formats, true, nil)
+	pipeline := recognizer.NewPipeline(nil, barRec, cfg, nil)
+	up := uploader.NewHTTPUploader(nil)
+	mgr := NewManager(cfg, pipeline, up, nil)
+
+	if err := mgr.Start(context.Background()); err != nil {
+		t.Fatalf("Manager.Start failed: %v", err)
+	}
+
+	select {
+	case <-inFlightCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first upload to start")
+	}
+
+	stopStart := time.Now()
+	mgr.Stop()
+	stopElapsed := time.Since(stopStart)
+
+	if stopElapsed > 2*time.Second {
+		t.Fatalf("expected Stop() to finish after in-flight items (<2s), took %v", stopElapsed)
+	}
+
+	_, stats := mgr.Snapshot()
+	if stats.Error != 0 {
+		t.Fatalf("expected unstarted queued files not marked as error, got stats=%+v", stats)
+	}
+	if stats.InQueue != 0 {
+		t.Fatalf("expected InQueue drained to 0 after Stop, got %d", stats.InQueue)
+	}
+
+	remaining, err := os.ReadDir(watchDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) == 0 {
+		t.Fatal("expected unstarted queued files left untouched in watchDir for next monitor start")
 	}
 }

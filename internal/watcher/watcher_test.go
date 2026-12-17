@@ -84,6 +84,16 @@ func TestWatcherScanExistingToggleAndFilter(t *testing.T) {
 	if err := w2.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(got)
+		mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	w2.Stop()
 
 	mu.Lock()

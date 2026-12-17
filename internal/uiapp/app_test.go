@@ -3,6 +3,8 @@ package uiapp
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +29,7 @@ import (
 	"micros-scan/internal/recognizer"
 	"micros-scan/internal/recognizer/barcode"
 	"micros-scan/internal/service"
+	"micros-scan/internal/uploader"
 )
 
 type fakeMonitor struct {
@@ -139,7 +143,7 @@ func (p *fakePlatform) OpenFolder(path string) error {
 
 func openHeadless(t *testing.T, m *Model) *app.Driver {
 	t.Helper()
-	page := ui.NewPage(ui.PageConfig{View: m.Page})
+	page := ui.NewPage(ui.PageConfig{View: m.Page, Theme: m.Theme()})
 	driver, err := app.NewDriver(desktop.Configure(page, app.Config{Width: 1040, Height: 700}), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -254,19 +258,40 @@ func TestDashboardStartStopAndRetry(t *testing.T) {
 	cfg.Listen.ReadPath = "C:\\watch"
 	cfg.Listen.UploadURL = "http://127.0.0.1:9099/api"
 
+	var startProbeCalls atomic.Int32
 	m := NewModel(Deps{
 		Config:  cfg,
 		Manager: mon,
+		TestUploadURL: func(ctx context.Context, targetURL string, connectTimeout, readTimeout time.Duration) (uploader.ProbeResult, error) {
+			startProbeCalls.Add(1)
+			return uploader.ProbeResult{StatusCode: 200, Message: "连接成功：服务可用，接口存在（耗时 5ms）"}, nil
+		},
 	})
 	driver := openHeadless(t, m)
 
 	if !hasLabel(driver, "监控已停止") {
 		t.Fatal("expected initial badge 监控已停止")
 	}
+	if hasText(driver, "WeChatQRCode") {
+		t.Fatal("expected no WeChatQRCode text visible in UI")
+	}
 
 	clickControl(t, driver, "开始监控")
 	if !hasLabel(driver, "监控运行中") || !mon.Running() {
 		t.Fatal("expected monitor running after clicking 开始监控")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		if startProbeCalls.Load() > 0 && hasLabel(driver, "接口可用") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if startProbeCalls.Load() == 0 || !hasLabel(driver, "接口可用") {
+		t.Fatal("expected starting monitor to refresh upload interface status automatically")
 	}
 	if hasLabel(driver, "关闭提示") {
 		t.Fatal("expected no informational banner after starting monitor")
@@ -277,16 +302,21 @@ func TestDashboardStartStopAndRetry(t *testing.T) {
 	if got := activeTooltipText(driver); !strings.Contains(got, "scan1.png") || !strings.Contains(got, "http 500") || !strings.Contains(got, "TID:abcd1234") {
 		t.Fatalf("expected full record tooltip on hover, got %q", got)
 	}
-
-	clickControl(t, driver, "重试")
-	if mon.retriedID != "rec-1" {
-		t.Fatalf("expected retry triggered for rec-1, got %q", mon.retriedID)
-	}
-	if hasLabel(driver, "已重新提交任务") || hasLabel(driver, "关闭提示") {
-		t.Fatal("expected no informational banner after retrying record")
+	if hasLabel(driver, "重试") {
+		t.Fatal("expected retry button removed from recent task records")
 	}
 
 	clickControl(t, driver, "停止监控")
+	stopDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(stopDeadline) {
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		if !mon.Running() && !m.monitorStopping.Load() && hasLabel(driver, "监控已停止") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if !hasLabel(driver, "监控已停止") || mon.Running() {
 		t.Fatal("expected monitor stopped after clicking 停止监控")
 	}
@@ -517,10 +547,16 @@ func TestSettingsTabSaveValidationAndPersistence(t *testing.T) {
 		t.Fatal("expected reset-to-defaults auto-save confirmation banner")
 	}
 
-	// Switch to 性能与模型 via left sidebar and verify worker controls + read-only model path card.
+	// Switch to 性能与模型 via left sidebar and verify worker controls (model path section removed).
 	clickControl(t, driver, "性能与模型")
-	if !hasText(driver, "并发 Worker 数") || !hasText(driver, "model落盘路径") || !hasText(driver, def.QRCode.ModelDir) {
-		t.Fatalf("expected worker controls and read-only model path %q in 性能与模型 category", def.QRCode.ModelDir)
+	if !hasText(driver, "并发 Worker 数") {
+		t.Fatal("expected worker controls in 性能与模型 category")
+	}
+	if hasText(driver, "识别引擎与运行目录") || hasText(driver, "model落盘路径") {
+		t.Fatal("expected 识别引擎与运行目录 section removed from 性能与模型 category")
+	}
+	if hasText(driver, "配置文件:") {
+		t.Fatal("expected config file path removed from top navigation bar")
 	}
 
 	// Switch to HTTP 调试服务 and verify conditional visibility of sub-settings.
@@ -667,6 +703,523 @@ func TestCustomTitlebarLayoutAndWindowControls(t *testing.T) {
 			if label.Bounds.X+label.Bounds.Width > minControlX {
 				t.Fatalf("expected header badge %q clear of window controls (badge right=%v, controls left=%v)", label.Value, label.Bounds.X+label.Bounds.Width, minControlX)
 			}
+		}
+	}
+}
+
+func TestStartMonitorWithMissingRequiredShowsWarningAndNavigatesToSettings(t *testing.T) {
+	mon := &fakeMonitor{}
+	cfg := config.Default()
+	cfg.Listen.ReadPath = ""
+	cfg.Listen.UploadHost = ""
+	cfg.Listen.UploadURL = ""
+
+	m := NewModel(Deps{
+		Config:  cfg,
+		Manager: mon,
+	})
+	// Switch settings category away from Listen to verify it jumps back to 监听与上传.
+	m.settings.activeCategory = settingsCatDesktop
+	m.settings.searchQuery = "日志"
+
+	driver := openHeadless(t, m)
+
+	clickControl(t, driver, "开始监控")
+	if mon.Running() {
+		t.Fatal("expected monitor not to start when required settings are empty")
+	}
+	if m.activeTab != TabSettings {
+		t.Fatalf("expected activeTab switched to TabSettings, got %v", m.activeTab)
+	}
+	if m.settings.activeCategory != settingsCatListen || m.settings.searchQuery != "" {
+		t.Fatalf("expected settings focused on listen category with cleared search, got cat=%v query=%q", m.settings.activeCategory, m.settings.searchQuery)
+	}
+	if !m.monitorWarnOpen {
+		t.Fatal("expected warning modal open")
+	}
+	if !hasText(driver, "无法开启监控") || !hasText(driver, "监听目录") || !hasText(driver, "远程上传地址") {
+		t.Fatal("expected warning modal to display title and missing required fields")
+	}
+
+	clickControl(t, driver, "知道了")
+	if m.monitorWarnOpen {
+		t.Fatal("expected warning modal closed after clicking 知道了")
+	}
+	if m.activeTab != TabSettings || !hasLabel(driver, "目录监听与远程上传") {
+		t.Fatal("expected UI to remain on settings listen view after closing warning modal")
+	}
+}
+
+func TestSettingsUploadURLTestButton(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config", "config.toml")
+	cfg := config.Default()
+
+	var mu sync.Mutex
+	var testedURLs []string
+	var nextErr error
+	var nextMsg string
+	doneCh := make(chan struct{}, 4)
+
+	m := NewModel(Deps{
+		Config:     cfg,
+		ConfigPath: cfgPath,
+		Manager:    &fakeMonitor{},
+		SaveConfig: config.Save,
+		TestUploadURL: func(ctx context.Context, targetURL string, connectTimeout, readTimeout time.Duration) (uploader.ProbeResult, error) {
+			mu.Lock()
+			testedURLs = append(testedURLs, targetURL)
+			err := nextErr
+			msg := nextMsg
+			mu.Unlock()
+			defer func() { doneCh <- struct{}{} }()
+			if err != nil {
+				return uploader.ProbeResult{}, err
+			}
+			return uploader.ProbeResult{StatusCode: 200, Message: msg}, nil
+		},
+	})
+	driver := openHeadless(t, m)
+
+	clickControl(t, driver, "配置管理")
+
+	// Empty IP should fail locally without invoking network tester.
+	clickControl(t, driver, "测试")
+	if !hasText(driver, "请先填写远程上传 IP / 主机") {
+		t.Fatal("expected inline validation prompt when testing empty upload IP")
+	}
+	mu.Lock()
+	if len(testedURLs) != 0 {
+		t.Fatalf("expected tester not called for empty IP, got %v", testedURLs)
+	}
+	mu.Unlock()
+
+	// Fill IP and test success.
+	mu.Lock()
+	nextErr = nil
+	nextMsg = "连接成功：服务可用，接口存在（耗时 12ms）"
+	mu.Unlock()
+
+	clickControl(t, driver, "远程上传 IP")
+	if err := driver.Type("192.168.1.20"); err != nil {
+		t.Fatal(err)
+	}
+	if hasText(driver, "请先填写远程上传 IP / 主机") {
+		t.Fatal("expected previous test message cleared after editing upload IP")
+	}
+
+	clickControl(t, driver, "测试")
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for upload URL test callback")
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if !hasText(driver, "连接成功：服务可用，接口存在（耗时 12ms）") {
+		t.Fatal("expected success test message rendered inline")
+	}
+	wantURL := "http://192.168.1.20:9099/api/micros-biz-file/eletricDoc/scanCode"
+	mu.Lock()
+	if len(testedURLs) != 1 || testedURLs[0] != wantURL {
+		t.Fatalf("expected tested URL %q, got %v", wantURL, testedURLs)
+	}
+	mu.Unlock()
+
+	// Test failure case.
+	mu.Lock()
+	nextErr = errors.New("连接失败：服务可达，但接口不存在（HTTP 404，耗时 8ms）")
+	mu.Unlock()
+
+	clickControl(t, driver, "测试")
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for failure upload URL test callback")
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if !hasText(driver, "连接失败：服务可达，但接口不存在（HTTP 404，耗时 8ms）") {
+		t.Fatal("expected failure test message rendered inline")
+	}
+}
+
+func TestHeaderThemeSwitchTogglesAndPersists(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config", "config.toml")
+	cfg := config.Default()
+
+	m := NewModel(Deps{
+		Config:     cfg,
+		ConfigPath: cfgPath,
+		Manager:    &fakeMonitor{},
+		SaveConfig: config.Save,
+	})
+	driver := openHeadless(t, m)
+
+	if m.darkMode {
+		t.Fatal("expected initial theme to be light")
+	}
+
+	clickControl(t, driver, "切换到暗色模式")
+	if !m.darkMode {
+		t.Fatal("expected theme switched to dark after clicking moon icon button")
+	}
+	darkBorder := m.WindowBorderColor()
+	if darkBorder.Red > 0.2 || darkBorder.Green > 0.2 || darkBorder.Blue > 0.2 {
+		t.Fatalf("expected dark window border color in dark mode, got %+v", darkBorder)
+	}
+	reloaded, _, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("reload config after dark toggle failed: %v", err)
+	}
+	if !reloaded.App.DarkMode {
+		t.Fatal("expected dark_mode persisted as true in config.toml")
+	}
+
+	clickControl(t, driver, "切换到亮色模式")
+	if m.darkMode {
+		t.Fatal("expected theme switched back to light after clicking sun icon button")
+	}
+}
+
+func TestDashboardRemainingDirCountAndStatTooltips(t *testing.T) {
+	watchDir := t.TempDir()
+	for _, name := range []string{"a.png", "b.JPG", "c.jpeg", "notes.txt", "partial.png.tmp"} {
+		if err := os.WriteFile(filepath.Join(watchDir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(watchDir, "subdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.Listen.ReadPath = watchDir
+	cfg.Listen.AllowedExtensions = []string{".png", ".jpg", ".jpeg"}
+	m := NewModel(Deps{
+		Config:  cfg,
+		Manager: &fakeMonitor{},
+	})
+	driver := openHeadless(t, m)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		if hasText(driver, "目录剩余") && hasText(driver, "3") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !hasText(driver, "目录剩余") || !hasText(driver, "3") {
+		t.Fatal("expected 目录剩余 card to display count 3 for matching image files")
+	}
+
+	checks := []struct {
+		hitLabel string
+		wantTip  string
+	}{
+		{"总处理说明", "已处理完成的图片总数"},
+		{"上传成功说明", "成功上传至远程接口"},
+		{"上传失败说明", "远程接口上传失败"},
+		{"识别异常说明", "未识别到二维码与条码"},
+		{"队列待处理说明", "内存处理队列"},
+		{"目录剩余说明", "当前监听目录中剩余"},
+		{"最近处理记录说明", "仅在内存中保留最近 500 条处理记录"},
+	}
+	for _, tc := range checks {
+		hoverControl(t, driver, tc.hitLabel)
+		if got := activeTooltipText(driver); !strings.Contains(got, tc.wantTip) {
+			t.Fatalf("expected tooltip for %q containing %q, got %q", tc.hitLabel, tc.wantTip, got)
+		}
+	}
+}
+
+func openHeadlessSized(t *testing.T, m *Model, width, height int) *app.Driver {
+	t.Helper()
+	page := ui.NewPage(ui.PageConfig{View: m.Page, Theme: m.Theme()})
+	driver, err := app.NewDriver(desktop.Configure(page, app.Config{Width: width, Height: height}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(driver.Close)
+	return driver
+}
+
+func clickExactControl(t *testing.T, driver *app.Driver, label string) {
+	t.Helper()
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.Label == label {
+			b := hit.Bounds
+			if err := driver.Click(b.X+b.Width/2, b.Y+b.Height/2); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+	}
+	t.Fatalf("no control with exact label %q on screen", label)
+}
+
+func TestDashboardRecordFilterAndPagination(t *testing.T) {
+	records := make([]service.TaskRecord, 0, 15)
+	now := time.Now()
+	for i := 1; i <= 11; i++ {
+		records = append(records, service.TaskRecord{
+			ID:        fmt.Sprintf("ok-%02d", i),
+			TraceID:   fmt.Sprintf("ok%02d", i),
+			FileName:  fmt.Sprintf("ok_%02d.png", i),
+			Status:    service.StatusSuccess,
+			Timestamp: now,
+		})
+	}
+	for i := 1; i <= 2; i++ {
+		records = append(records, service.TaskRecord{
+			ID:        fmt.Sprintf("fail-%02d", i),
+			TraceID:   fmt.Sprintf("fl%02d", i),
+			FileName:  fmt.Sprintf("fail_%02d.png", i),
+			Status:    service.StatusFailed,
+			ErrorMsg:  "http 500",
+			Timestamp: now,
+		})
+	}
+	for i := 1; i <= 2; i++ {
+		records = append(records, service.TaskRecord{
+			ID:        fmt.Sprintf("err-%02d", i),
+			TraceID:   fmt.Sprintf("er%02d", i),
+			FileName:  fmt.Sprintf("err_%02d.png", i),
+			Status:    service.StatusError,
+			ErrorMsg:  "decode failed",
+			Timestamp: now,
+		})
+	}
+
+	mon := &fakeMonitor{records: records}
+	m := NewModel(Deps{
+		Config:  config.Default(),
+		Manager: mon,
+	})
+	driver := openHeadlessSized(t, m, 1040, 1600)
+
+	// Page 1 shows first 10 records (ok_01..ok_10), not ok_11.
+	if !hasText(driver, "ok_01.png") || !hasText(driver, "ok_10.png") || hasText(driver, "ok_11.png") {
+		t.Fatal("expected page 1 of records to display first 10 items only")
+	}
+
+	// Switch to page 2 by clicking page number "2".
+	clickControl(t, driver, "2")
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if hasText(driver, "ok_01.png") || !hasText(driver, "ok_11.png") || !hasText(driver, "err_02.png") {
+		t.Fatal("expected page 2 of records to display items 11..15")
+	}
+
+	// Filter to 上传失败: resets to page 1 and displays only failed records.
+	clickExactControl(t, driver, "上传失败")
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if m.recordsPager.Page != 1 {
+		t.Fatalf("expected filter change to reset page to 1, got %d", m.recordsPager.Page)
+	}
+	if !hasText(driver, "fail_01.png") || !hasText(driver, "fail_02.png") || hasText(driver, "ok_01.png") || hasText(driver, "err_01.png") {
+		t.Fatal("expected 上传失败 filter to display only failed records")
+	}
+
+	// Filter to 识别异常.
+	clickExactControl(t, driver, "识别异常")
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if !hasText(driver, "err_01.png") || !hasText(driver, "err_02.png") || hasText(driver, "fail_01.png") {
+		t.Fatal("expected 识别异常 filter to display only errored records")
+	}
+
+	// Filter to 上传成功 (11 items -> 2 pages).
+	clickExactControl(t, driver, "上传成功")
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if !hasText(driver, "ok_01.png") || hasText(driver, "ok_11.png") || hasText(driver, "err_01.png") {
+		t.Fatal("expected 上传成功 filter page 1 to display ok_01..ok_10")
+	}
+	if !hasText(driver, "10 条/页") {
+		t.Fatal("expected page size selector displaying 10 条/页")
+	}
+}
+
+func TestLogsTabPagination(t *testing.T) {
+	ring := logging.NewRingBuffer(50)
+	now := time.Now()
+	for i := 1; i <= 14; i++ {
+		ring.Append(logging.Entry{
+			Time:    now,
+			Level:   slog.LevelInfo,
+			TraceID: fmt.Sprintf("tid%02d", i),
+			Message: fmt.Sprintf("日志条目_%02d", i),
+		})
+	}
+
+	m := NewModel(Deps{
+		Config:    config.Default(),
+		Manager:   &fakeMonitor{},
+		LogBuffer: ring,
+	})
+	driver := openHeadlessSized(t, m, 1040, 1600)
+
+	clickControl(t, driver, "实时日志")
+	// Snapshot returns newest first: 日志条目_14..日志条目_05 on page 1.
+	if !hasText(driver, "日志条目_14") || !hasText(driver, "日志条目_05") || hasText(driver, "日志条目_04") {
+		t.Fatal("expected logs page 1 to display newest 10 entries (14..05)")
+	}
+
+	clickControl(t, driver, "2")
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if hasText(driver, "日志条目_14") || !hasText(driver, "日志条目_04") || !hasText(driver, "日志条目_01") {
+		t.Fatal("expected logs page 2 to display remaining 4 entries (04..01)")
+	}
+}
+
+func TestSettingsAllowedExtensionsConfirmModal(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config", "config.toml")
+	cfg := config.Default()
+	mon := &fakeMonitor{}
+
+	m := NewModel(Deps{
+		Config:     cfg,
+		ConfigPath: cfgPath,
+		Manager:    mon,
+		SaveConfig: config.Save,
+	})
+	driver := openHeadlessSized(t, m, 1040, 1200)
+
+	clickControl(t, driver, "配置管理")
+	clickControl(t, driver, "高级参数：轮询、超时与文件稳定检测")
+	clickExactControl(t, driver, "修改")
+	if !m.allowedExtModalOpen || !hasText(driver, "请找系统管理员确认是否已新增支持对应格式，避免上传失败") {
+		t.Fatal("expected allowed extensions confirmation modal with warning text")
+	}
+
+	// Edit draft and click 暂不修改 -> must NOT persist.
+	clickControl(t, driver, "允许扩展名输入框")
+	if err := driver.Type(", .png"); err != nil {
+		t.Fatal(err)
+	}
+	clickExactControl(t, driver, "暂不修改")
+	if m.allowedExtModalOpen {
+		t.Fatal("expected modal closed after clicking 暂不修改")
+	}
+	if m.settings.allowedExtensions != ".jpg" || mon.updatedCfg != nil {
+		t.Fatalf("expected cancel not to save changes, got ext=%q updatedCfg=%v", m.settings.allowedExtensions, mon.updatedCfg)
+	}
+
+	// Open again, edit, and click 确认修改 -> must persist.
+	clickExactControl(t, driver, "修改")
+	clickControl(t, driver, "允许扩展名输入框")
+	if err := driver.Type(", .png"); err != nil {
+		t.Fatal(err)
+	}
+	clickExactControl(t, driver, "确认修改")
+	if m.allowedExtModalOpen {
+		t.Fatal("expected modal closed after clicking 确认修改")
+	}
+	if mon.updatedCfg == nil || len(mon.updatedCfg.Listen.AllowedExtensions) != 2 || mon.updatedCfg.Listen.AllowedExtensions[1] != ".png" {
+		t.Fatalf("expected confirmed extensions persisted, got %+v", mon.updatedCfg)
+	}
+}
+
+func TestDashboardUploadStatusButtonsAndJumpToSettings(t *testing.T) {
+	cfg := config.Default()
+	cfg.Listen.UploadHost = "192.168.1.30"
+	_ = cfg.Listen.SyncUploadFields()
+
+	doneCh := make(chan struct{}, 2)
+	m := NewModel(Deps{
+		Config:  cfg,
+		Manager: &fakeMonitor{},
+		TestUploadURL: func(ctx context.Context, targetURL string, connectTimeout, readTimeout time.Duration) (uploader.ProbeResult, error) {
+			defer func() { doneCh <- struct{}{} }()
+			return uploader.ProbeResult{StatusCode: 200, Message: "连接成功：服务可用，接口存在（耗时 9ms）"}, nil
+		},
+	})
+	driver := openHeadless(t, m)
+
+	if !hasText(driver, "上传接口状态") || hasText(driver, "192.168.1.30") {
+		t.Fatal("expected 上传接口状态 row without raw URL displayed on dashboard")
+	}
+
+	clickExactControl(t, driver, "测试")
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for dashboard upload status test")
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if !hasLabel(driver, "接口可用") || !hasText(driver, "连接成功：服务可用，接口存在（耗时 9ms）") {
+		t.Fatal("expected dashboard upload status updated to 接口可用")
+	}
+
+	clickExactControl(t, driver, "配置接口")
+	if m.activeTab != TabSettings || m.settings.activeCategory != settingsCatListen {
+		t.Fatalf("expected 配置接口 button to jump to settings listen category, got tab=%v cat=%v", m.activeTab, m.settings.activeCategory)
+	}
+}
+
+func TestDashboardStatCardsClickOpensFolders(t *testing.T) {
+	tmp := t.TempDir()
+	watchDir := filepath.Join(tmp, "watch")
+	backDir := filepath.Join(tmp, "backImg")
+	if err := os.MkdirAll(watchDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.Listen.ReadPath = watchDir
+	cfg.Listen.BackPath = backDir
+
+	plat := &fakePlatform{}
+	m := NewModel(Deps{
+		Config:   cfg,
+		Manager:  &fakeMonitor{stats: service.Stats{Total: 6, Success: 3, Failed: 2, Error: 1}},
+		Platform: plat,
+	})
+	driver := openHeadless(t, m)
+
+	if hasLabel(driver, "打开总处理目录") || hasLabel(driver, "打开队列待处理目录") {
+		t.Fatal("expected 总处理 and 队列待处理 not to be clickable folder controls")
+	}
+
+	clickExactControl(t, driver, "打开上传成功目录")
+	clickExactControl(t, driver, "打开上传失败目录")
+	clickExactControl(t, driver, "打开识别异常目录")
+	clickExactControl(t, driver, "打开目录剩余目录")
+
+	want := []string{
+		backDir,
+		filepath.Join(backDir, service.SubdirUploadError),
+		filepath.Join(backDir, service.SubdirOCRError),
+		watchDir,
+	}
+	if len(plat.openedPaths) != len(want) {
+		t.Fatalf("expected %d opened paths, got %d (%v)", len(want), len(plat.openedPaths), plat.openedPaths)
+	}
+	for i, w := range want {
+		if plat.openedPaths[i] != w {
+			t.Fatalf("openedPaths[%d] = %q, want %q", i, plat.openedPaths[i], w)
+		}
+	}
+	for _, sub := range []string{backDir, filepath.Join(backDir, service.SubdirUploadError), filepath.Join(backDir, service.SubdirOCRError)} {
+		if info, err := os.Stat(sub); err != nil || !info.IsDir() {
+			t.Fatalf("expected directory %q to exist after clicking stat card: %v", sub, err)
 		}
 	}
 }

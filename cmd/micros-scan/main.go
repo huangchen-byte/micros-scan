@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
 
@@ -197,7 +196,7 @@ func runDesktop(rt *runtimeStack) {
 			application.Quit()
 		}
 
-		lightBg := gfx.LightTheme().Background
+		initBg := model.Theme().Background
 		var openErr error
 		win, openErr = desktop.OpenWindow(application, app.Config{
 			Title:          "Micros Scan",
@@ -208,12 +207,13 @@ func runDesktop(rt *runtimeStack) {
 			WindowMode:     app.WindowCustomTitlebar,
 			TitlebarHeight: uiapp.TitlebarHeight,
 			ClearColor: app.Color{
-				Red:   float64(lightBg.Red),
-				Green: float64(lightBg.Green),
-				Blue:  float64(lightBg.Blue),
-				Alpha: float64(lightBg.Alpha),
+				Red:   float64(initBg.Red),
+				Green: float64(initBg.Green),
+				Blue:  float64(initBg.Blue),
+				Alpha: float64(initBg.Alpha),
 			},
-			WindowControls: uiapp.WindowControlsStyle,
+			WindowBorderColor: model.WindowBorderColor,
+			WindowControls:    model.WindowControlsStyle,
 			Invalidator:    inv,
 			OnCloseRequest: func(allow func()) {
 				rt.shutdownMu.Lock()
@@ -226,7 +226,7 @@ func runDesktop(rt *runtimeStack) {
 				rt.shutdown()
 				allow()
 			},
-		}, ui.PageConfig{View: model.Page})
+		}, ui.PageConfig{View: model.Page, Theme: model.Theme()})
 		if openErr != nil {
 			return openErr
 		}
@@ -269,9 +269,11 @@ func runDesktop(rt *runtimeStack) {
 						Title: monitorTitle,
 						OnSelect: func() {
 							if rt.mgr.Running() {
-								rt.mgr.Stop()
-							} else if err := rt.mgr.Start(context.Background()); err != nil {
-								logger.Warn("托盘启动监控失败", slog.Any("error", err))
+								model.StopMonitor()
+							} else if !model.StartMonitor() {
+								if win != nil {
+									win.Show()
+								}
 							}
 							inv.Invalidate()
 						},

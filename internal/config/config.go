@@ -31,6 +31,7 @@ type ListenConfig struct {
 	UploadHost          string   `toml:"upload_host"`
 	UploadPort          int      `toml:"upload_port"`
 	UploadPath          string   `toml:"upload_path"`
+	RemoteSavePath      string   `toml:"remote_save_path"`
 	ReadPath            string   `toml:"read_path"`
 	BackPath            string   `toml:"back_path"`
 	PollIntervalMS      int      `toml:"poll_interval_ms"`
@@ -81,6 +82,7 @@ type HTTPConfig struct {
 type AppConfig struct {
 	AutoStartMonitor bool `toml:"auto_start_monitor"`
 	MinimizeToTray   bool `toml:"minimize_to_tray"`
+	DarkMode         bool `toml:"dark_mode"`
 }
 
 // LoggingConfig controls structured log output and file rotation.
@@ -138,10 +140,11 @@ func DefaultDataDir() string {
 	return resolveBaseDir()
 }
 
-// Default remote upload endpoint port and path.
+// Default remote upload endpoint port, path, and server storage path.
 const (
-	DefaultUploadPort = 9099
-	DefaultUploadPath = "/api/micros-biz-file/eletricDoc/scanCode"
+	DefaultUploadPort     = 9099
+	DefaultUploadPath     = "/api/micros-biz-file/eletricDoc/scanCode"
+	DefaultRemoteSavePath = "/home/lmode/files/uploadFiles"
 )
 
 // Default returns a Config populated with safe defaults.
@@ -154,6 +157,7 @@ func Default() *Config {
 			UploadHost:          "",
 			UploadPort:          DefaultUploadPort,
 			UploadPath:          DefaultUploadPath,
+			RemoteSavePath:      DefaultRemoteSavePath,
 			ReadPath:            filepath.Join(dataDir, "scanImg"),
 			BackPath:            filepath.Join(dataDir, "backImg"),
 			PollIntervalMS:      1000,
@@ -163,7 +167,7 @@ func Default() *Config {
 			UploadRetryCount:    3,
 			ConnectTimeoutMS:    1000,
 			ReadTimeoutMS:       5000,
-			AllowedExtensions:   []string{".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"},
+			AllowedExtensions:   []string{".jpg"},
 		},
 		QRCode: QRCodeConfig{
 			Enabled:       true,
@@ -189,7 +193,7 @@ func Default() *Config {
 			},
 		},
 		Worker: WorkerConfig{
-			Concurrency:     6,
+			Concurrency:     2,
 			QueueSize:       200,
 			ShutdownWaitSec: 30,
 		},

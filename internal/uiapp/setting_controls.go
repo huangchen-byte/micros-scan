@@ -87,25 +87,36 @@ var settingChevronUpIcon = gfx.Icon{
 
 // settingPathOptions configures a read-only path display + picker button row.
 type settingPathOptions struct {
-	ButtonText  string
-	EmptyText   string
-	Disabled    bool
-	AllowClear  bool
-	OnPick      func()
-	OnClear     func()
-	ClearButton string
+	ButtonText     string
+	EmptyText      string
+	Disabled       bool
+	AllowClear     bool
+	HighlightEmpty bool
+	OnPick         func()
+	OnClear        func()
+	ClearButton    string
 }
 
 // settingSection renders a titled group header followed by a bordered card
 // container whose rows are automatically separated by 1px hairline dividers.
 func settingSection(title, description string, rows ...func()) {
-	settingSectionWithExtra(title, description, nil, rows...)
+	settingSectionFull(title, "", description, nil, rows...)
+}
+
+// settingSectionWithTooltip renders a titled group header with a hover-only '?'
+// help icon beside the title.
+func settingSectionWithTooltip(title, titleTooltip, description string, rows ...func()) {
+	settingSectionFull(title, titleTooltip, description, nil, rows...)
 }
 
 // settingSectionWithExtra renders a titled group header with an optional
 // right-aligned action area (extra), followed by a bordered card container
 // whose rows are automatically separated by 1px hairline dividers.
 func settingSectionWithExtra(title, description string, extra func(), rows ...func()) {
+	settingSectionFull(title, "", description, extra, rows...)
+}
+
+func settingSectionFull(title, titleTooltip, description string, extra func(), rows ...func()) {
 	theme := ui.PageTheme()
 	rim := theme.Foreground
 	rim.Alpha *= 0.12
@@ -115,7 +126,19 @@ func settingSectionWithExtra(title, description string, extra func(), rows ...fu
 			ui.Row().FillWidth().Items(ui.Center).Gap(12).PadX(2).Children(func() {
 				ui.Column().Grow(1).Basis(0).Gap(2).Children(func() {
 					if title != "" {
-						ui.Text(title).FontSize(settingSectionTitleSz).Weight(gfx.WeightSemibold)
+						ui.Row().Items(ui.Center).Gap(6).Children(func() {
+							ui.Text(title).FontSize(settingSectionTitleSz).Weight(gfx.WeightSemibold)
+							if titleTooltip != "" {
+								ui.Icon(settingHelpIcon).
+									Size(15, 15).
+									Muted().
+									HitWith(ui.ID(), "最近处理记录说明", gfx.HitOptions{SkipFocus: true}).
+									HitOutset(4, 4, 4, 4).
+									Hover(ui.Look{}.Color(theme.Foreground)).
+									Tooltip(titleTooltip).
+									TooltipOn(ui.TooltipRight)
+							}
+						})
 					}
 					if description != "" {
 						ui.Wrap(description).FontSize(settingDescFontSize).Muted()
@@ -296,11 +319,28 @@ func settingPathRow(meta settingRowMeta, value string, opts settingPathOptions) 
 	}
 
 	settingRow(meta, func() {
-		ui.Wrap(display).
-			FontSize(settingDescFontSize + 1).
-			Muted().
-			MaxWidth(480).
-			TextEnd()
+		if opts.HighlightEmpty && isEmpty {
+			theme := ui.PageTheme()
+			ui.Row().
+				PadX(10).
+				PadY(6).
+				Border(1.5, theme.Danger).
+				Radius(theme.Metrics.RadiusControl).
+				Items(ui.Center).
+				Children(func() {
+					ui.Wrap(display).
+						FontSize(settingDescFontSize + 1).
+						Color(theme.Danger).
+						MaxWidth(480).
+						TextEnd()
+				})
+		} else {
+			ui.Wrap(display).
+				FontSize(settingDescFontSize + 1).
+				Muted().
+				MaxWidth(480).
+				TextEnd()
+		}
 
 		if opts.AllowClear && !isEmpty {
 			if ui.Button(clearText).Ghost().Small().Disabled(opts.Disabled).Clicked() {

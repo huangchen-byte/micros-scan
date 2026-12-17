@@ -124,7 +124,7 @@ func NewRecognizer(opts Options) *Recognizer {
 				api.destroy(created)
 			}
 			api.close()
-			rec.statusMsg = fmt.Sprintf("创建 WeChatQRCode 实例失败: %s", msg)
+			rec.statusMsg = fmt.Sprintf("创建识别引擎实例失败: %s", msg)
 			opts.Logger.Error("创建 WeChatQRCode 检测器失败", slog.String("error", msg))
 			return rec
 		}
@@ -137,7 +137,7 @@ func NewRecognizer(opts Options) *Recognizer {
 	rec.handles = handles
 	rec.available = true
 	rec.libPath = api.libPath
-	rec.statusMsg = fmt.Sprintf("WeChatQRCode 已就绪 (实例池 %d, %s)", poolSize, api.libPath)
+	rec.statusMsg = fmt.Sprintf("已就绪 (实例池 %d)", poolSize)
 	opts.Logger.Info("WeChatQRCode 检测器初始化完成", slog.Int("pool_size", poolSize), slog.String("lib", api.libPath))
 	return rec
 }
@@ -155,7 +155,7 @@ func (r *Recognizer) Available() bool {
 // StatusMessage returns a human-readable engine status or degradation reason.
 func (r *Recognizer) StatusMessage() string {
 	if r == nil {
-		return "WeChatQRCode 未初始化"
+		return "识别引擎未初始化"
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

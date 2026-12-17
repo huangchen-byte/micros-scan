@@ -42,7 +42,8 @@ type Manager struct {
 	w        *watcher.Watcher
 	queue    chan taskItem
 	cancel   context.CancelFunc
-	wg       sync.WaitGroup
+	stopCh   chan struct{}
+	wg       *sync.WaitGroup
 	retrying map[string]struct{}
 }
 
@@ -126,7 +127,9 @@ func (m *Manager) Start(parent context.Context) error {
 	}
 
 	ctx, cancel := context.WithCancel(parent)
+	stopCh := make(chan struct{})
 	queue := make(chan taskItem, cfg.Worker.QueueSize)
+	wg := &sync.WaitGroup{}
 
 	var w *watcher.Watcher
 	w = watcher.New(watcher.Options{
@@ -136,6 +139,12 @@ func (m *Manager) Start(parent context.Context) error {
 		AllowedExtensions:   cfg.Listen.AllowedExtensions,
 		Logger:              m.logger,
 		OnFile: func(path string) {
+			select {
+			case <-stopCh:
+				w.MarkDone(path)
+				return
+			default:
+			}
 			item := taskItem{
 				path:         path,
 				originalName: filepath.Base(path),
@@ -144,6 +153,9 @@ func (m *Manager) Start(parent context.Context) error {
 			select {
 			case queue <- item:
 				m.notify()
+			case <-stopCh:
+				m.inQueue.Add(-1)
+				w.MarkDone(path)
 			case <-ctx.Done():
 				m.inQueue.Add(-1)
 				w.MarkDone(path)
@@ -156,28 +168,49 @@ func (m *Manager) Start(parent context.Context) error {
 	})
 
 	for i := 0; i < cfg.Worker.Concurrency; i++ {
-		m.wg.Add(1)
+		wg.Add(1)
 		go func() {
-			defer m.wg.Done()
+			defer wg.Done()
 			for item := range queue {
+				select {
+				case <-stopCh:
+					// Stop requested before this queued task started: keep the original
+					// file untouched in read_path instead of archiving it as error_.
+					m.inQueue.Add(-1)
+					w.MarkDone(item.path)
+					continue
+				default:
+				}
 				m.handleTask(ctx, item, w)
 			}
 		}()
 	}
 
-	if err := w.Start(ctx); err != nil {
-		cancel()
-		close(queue)
-		m.wg.Wait()
-		m.mu.Unlock()
-		return fmt.Errorf("start watcher: %w", err)
-	}
-
 	m.w = w
 	m.queue = queue
 	m.cancel = cancel
+	m.stopCh = stopCh
+	m.wg = wg
 	m.running = true
 	m.mu.Unlock()
+
+	if err := w.Start(ctx); err != nil {
+		m.mu.Lock()
+		if m.w == w {
+			m.w = nil
+			m.queue = nil
+			m.cancel = nil
+			m.stopCh = nil
+			m.wg = nil
+			m.running = false
+		}
+		m.mu.Unlock()
+		close(stopCh)
+		cancel()
+		close(queue)
+		wg.Wait()
+		return fmt.Errorf("start watcher: %w", err)
+	}
 
 	m.logger.Info("文件监控已启动",
 		slog.String("read_path", cfg.Listen.ReadPath),
@@ -189,7 +222,8 @@ func (m *Manager) Start(parent context.Context) error {
 	return nil
 }
 
-// Stop halts directory polling and waits up to ShutdownWaitSec for queued tasks to drain.
+// Stop halts directory polling, skips unstarted queued items (leaving their files
+// untouched in read_path), and waits up to ShutdownWaitSec for in-flight tasks to finish.
 func (m *Manager) Stop() {
 	m.mu.Lock()
 	if !m.running {
@@ -199,14 +233,21 @@ func (m *Manager) Stop() {
 	w := m.w
 	queue := m.queue
 	cancel := m.cancel
+	stopCh := m.stopCh
+	wg := m.wg
 	waitSec := m.cfg.Worker.ShutdownWaitSec
 	m.running = false
 	m.w = nil
 	m.queue = nil
 	m.cancel = nil
+	m.stopCh = nil
+	m.wg = nil
 	m.mu.Unlock()
 
 	m.logger.Info("正在停止文件监控...")
+	if stopCh != nil {
+		close(stopCh)
+	}
 	if w != nil {
 		w.Stop()
 	}
@@ -216,7 +257,9 @@ func (m *Manager) Stop() {
 
 	doneCh := make(chan struct{})
 	go func() {
-		m.wg.Wait()
+		if wg != nil {
+			wg.Wait()
+		}
 		close(doneCh)
 	}()
 
@@ -227,7 +270,7 @@ func (m *Manager) Stop() {
 	select {
 	case <-doneCh:
 	case <-time.After(timeout):
-		m.logger.Warn("等待扫描任务排空超时，触发取消", slog.Duration("timeout", timeout))
+		m.logger.Warn("等待在途扫描任务完成超时，触发取消", slog.Duration("timeout", timeout))
 		if cancel != nil {
 			cancel()
 		}
@@ -324,7 +367,8 @@ func (m *Manager) processItem(ctx context.Context, item taskItem) {
 
 	archivePrefix := prefixError
 	defer func() {
-		archivedPath, archErr := archiveFile(item.path, cfg.Listen.BackPath, archivePrefix, origName)
+		targetDir := ArchiveDir(cfg.Listen.BackPath, rec.Status)
+		archivedPath, archErr := archiveFile(item.path, targetDir, archivePrefix, origName)
 		if archErr != nil {
 			log.Error("归档文件失败", slog.String("file", origName), slog.Any("error", archErr))
 			if rec.ErrorMsg == "" {
@@ -390,7 +434,7 @@ func (m *Manager) processItem(ctx context.Context, item taskItem) {
 	readTimeout := time.Duration(cfg.Listen.ReadTimeoutMS) * time.Millisecond
 
 	uploadURL := cfg.Listen.EffectiveUploadURL()
-	if err := m.uploader.UploadWithRetry(ctx, uploadURL, rawBytes, uploadFileName, connTimeout, readTimeout, cfg.Listen.UploadRetryCount, log); err != nil {
+	if err := m.uploader.UploadWithRetry(ctx, uploadURL, rawBytes, uploadFileName, cfg.Listen.RemoteSavePath, connTimeout, readTimeout, cfg.Listen.UploadRetryCount, log); err != nil {
 		log.Error("文件上传失败", slog.String("file", origName), slog.Any("error", err))
 		rec.Status = StatusFailed
 		rec.ErrorMsg = err.Error()

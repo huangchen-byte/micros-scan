@@ -1,10 +1,12 @@
 package uiapp
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -32,6 +34,7 @@ type settingsForm struct {
 	uploadHost          string
 	uploadPort          string
 	uploadPath          string
+	remoteSavePath      string
 	readPath            string
 	backPath            string
 	pollIntervalMS      float64
@@ -58,6 +61,7 @@ type settingsForm struct {
 
 	autoStartMonitor bool
 	minimizeToTray   bool
+	darkMode         bool
 
 	logDir        string
 	logLevel      string
@@ -119,6 +123,7 @@ func (f *settingsForm) loadFromConfig(c *config.Config) {
 		f.uploadPort = ""
 	}
 	f.uploadPath = cp.Listen.UploadPath
+	f.remoteSavePath = cp.Listen.RemoteSavePath
 	f.readPath = cp.Listen.ReadPath
 	f.backPath = cp.Listen.BackPath
 	f.pollIntervalMS = float64(cp.Listen.PollIntervalMS)
@@ -145,6 +150,7 @@ func (f *settingsForm) loadFromConfig(c *config.Config) {
 
 	f.autoStartMonitor = cp.App.AutoStartMonitor
 	f.minimizeToTray = cp.App.MinimizeToTray
+	f.darkMode = cp.App.DarkMode
 
 	f.logDir = cp.Logging.Dir
 	f.logLevel = cp.Logging.Level
@@ -169,6 +175,7 @@ func (f *settingsForm) toConfig() (*config.Config, error) {
 		next.Listen.UploadPort = 0
 	}
 	next.Listen.UploadPath = strings.TrimSpace(f.uploadPath)
+	next.Listen.RemoteSavePath = strings.TrimSpace(f.remoteSavePath)
 	next.Listen.ReadPath = strings.TrimSpace(f.readPath)
 	next.Listen.BackPath = strings.TrimSpace(f.backPath)
 	next.Listen.ScanExistingOnStart = f.scanExistingOnStart
@@ -197,6 +204,7 @@ func (f *settingsForm) toConfig() (*config.Config, error) {
 
 	next.App.AutoStartMonitor = f.autoStartMonitor
 	next.App.MinimizeToTray = f.minimizeToTray
+	next.App.DarkMode = f.darkMode
 
 	next.Logging.Dir = strings.TrimSpace(f.logDir)
 	next.Logging.Level = strings.TrimSpace(f.logLevel)
@@ -210,18 +218,7 @@ func (f *settingsForm) toConfig() (*config.Config, error) {
 }
 
 func (f *settingsForm) uploadURLPreview() string {
-	port := 0
-	if rawPort := strings.TrimSpace(f.uploadPort); rawPort != "" {
-		v, err := strconv.Atoi(rawPort)
-		if err != nil {
-			return fmt.Sprintf("端口格式错误: %q（需为 1-65535 的整数）", rawPort)
-		}
-		if v < 1 || v > 65535 {
-			return fmt.Sprintf("端口超出范围: %d（需在 1-65535 之间）", v)
-		}
-		port = v
-	}
-	u, err := config.BuildUploadURL(f.uploadHost, port, f.uploadPath)
+	u, err := f.buildCurrentUploadURL()
 	if err != nil {
 		return "地址格式异常: " + err.Error()
 	}
@@ -229,6 +226,110 @@ func (f *settingsForm) uploadURLPreview() string {
 		return "当前拼接地址: " + u + "（仅 HTTP 200 视为成功）"
 	}
 	return "请填写 IP / 主机、端口与路径，自动拼接为 http(s)://IP:端口/路径（仅 HTTP 200 视为成功）"
+}
+
+func (f *settingsForm) buildCurrentUploadURL() (string, error) {
+	port := 0
+	if rawPort := strings.TrimSpace(f.uploadPort); rawPort != "" {
+		v, err := strconv.Atoi(rawPort)
+		if err != nil {
+			return "", fmt.Errorf("端口格式错误: %q（需为 1-65535 的整数）", rawPort)
+		}
+		if v < 1 || v > 65535 {
+			return "", fmt.Errorf("端口超出范围: %d（需在 1-65535 之间）", v)
+		}
+		port = v
+	}
+	return config.BuildUploadURL(f.uploadHost, port, f.uploadPath)
+}
+
+func (m *Model) resetUploadTestState() {
+	m.uploadTest.mu.Lock()
+	m.uploadTest.seq++
+	m.uploadTest.busy = false
+	m.uploadTest.hasRes = false
+	m.uploadTest.ok = false
+	m.uploadTest.message = ""
+	m.uploadTest.mu.Unlock()
+}
+
+func (m *Model) snapshotUploadTestState() (busy, hasRes, ok bool, message string) {
+	m.uploadTest.mu.Lock()
+	defer m.uploadTest.mu.Unlock()
+	return m.uploadTest.busy, m.uploadTest.hasRes, m.uploadTest.ok, m.uploadTest.message
+}
+
+func (m *Model) triggerUploadURLTest() {
+	targetURL, err := m.settings.buildCurrentUploadURL()
+	if err != nil {
+		m.uploadTest.mu.Lock()
+		m.uploadTest.seq++
+		m.uploadTest.busy = false
+		m.uploadTest.hasRes = true
+		m.uploadTest.ok = false
+		m.uploadTest.message = err.Error()
+		m.uploadTest.mu.Unlock()
+		return
+	}
+	if strings.TrimSpace(targetURL) == "" {
+		m.uploadTest.mu.Lock()
+		m.uploadTest.seq++
+		m.uploadTest.busy = false
+		m.uploadTest.hasRes = true
+		m.uploadTest.ok = false
+		m.uploadTest.message = "请先填写远程上传 IP / 主机"
+		m.uploadTest.mu.Unlock()
+		return
+	}
+
+	m.uploadTest.mu.Lock()
+	if m.uploadTest.busy {
+		m.uploadTest.mu.Unlock()
+		return
+	}
+	m.uploadTest.seq++
+	seq := m.uploadTest.seq
+	m.uploadTest.busy = true
+	m.uploadTest.hasRes = true
+	m.uploadTest.ok = false
+	m.uploadTest.message = "正在测试连接..."
+	m.uploadTest.mu.Unlock()
+
+	connTimeout := time.Duration(int(math.Round(m.settings.connectTimeoutMS))) * time.Millisecond
+	readTimeout := time.Duration(int(math.Round(m.settings.readTimeoutMS))) * time.Millisecond
+	if connTimeout <= 0 {
+		connTimeout = time.Second
+	}
+	if readTimeout <= 0 {
+		readTimeout = 5 * time.Second
+	}
+	tester := m.deps.TestUploadURL
+	invalidate := m.deps.OnInvalidate
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), connTimeout+readTimeout+time.Second)
+		defer cancel()
+
+		res, testErr := tester(ctx, targetURL, connTimeout, readTimeout)
+
+		m.uploadTest.mu.Lock()
+		if m.uploadTest.seq == seq {
+			m.uploadTest.busy = false
+			m.uploadTest.hasRes = true
+			if testErr != nil {
+				m.uploadTest.ok = false
+				m.uploadTest.message = testErr.Error()
+			} else {
+				m.uploadTest.ok = true
+				m.uploadTest.message = res.Message
+			}
+		}
+		m.uploadTest.mu.Unlock()
+
+		if invalidate != nil {
+			invalidate()
+		}
+	}()
 }
 
 func splitCSV(raw string) []string {
@@ -289,9 +390,10 @@ func (m *Model) renderSettingsView() {
 			},
 			m.settings.readPath,
 			settingPathOptions{
-				ButtonText: "选择",
-				EmptyText:  "未设置（默认 scanImg）",
-				Disabled:   m.dialogBusy,
+				ButtonText:     "选择",
+				EmptyText:      "未设置（默认 scanImg）",
+				Disabled:       m.dialogBusy,
+				HighlightEmpty: true,
 				OnPick: func() {
 					m.pickDirectoryAfterPaint("选择监听目录", &m.settings.readPath, "选择监听目录失败")
 				},
@@ -328,27 +430,68 @@ func (m *Model) renderSettingsView() {
 				Required:    true,
 			},
 			func() {
-				ui.Row().FillWidth().Items(ui.Center).Gap(10).Children(func() {
-					ui.Row().Grow(2).Basis(0).Items(ui.Center).Gap(6).Children(func() {
-						ui.Text("IP").FontSize(12).Muted()
-						if ui.TextField(&m.settings.uploadHost, "远程上传 IP", "例如 192.168.21.223 或 https://example.com").Grow(1).Changed() {
-							changed = true
+				ui.Column().FillWidth().Gap(8).Children(func() {
+					ui.Row().FillWidth().Items(ui.Center).Gap(10).Children(func() {
+						ui.Row().Grow(2).Basis(0).Items(ui.Center).Gap(6).Children(func() {
+							ui.Text("IP").FontSize(12).Muted()
+							hostWrap := ui.Row().Grow(1).Basis(0)
+							if strings.TrimSpace(m.settings.uploadHost) == "" {
+								hostWrap = hostWrap.Border(1.5, ui.PageTheme().Danger).Radius(ui.PageTheme().Metrics.RadiusControl)
+							}
+							hostWrap.Children(func() {
+								if ui.TextField(&m.settings.uploadHost, "远程上传 IP", "例如 192.168.21.21 或 https://example.com").Grow(1).Changed() {
+									changed = true
+									m.resetUploadTestState()
+								}
+							})
+						})
+						ui.Row().Width(136).Items(ui.Center).Gap(6).Children(func() {
+							ui.Text("端口").FontSize(12).Muted()
+							if ui.TextField(&m.settings.uploadPort, "远程上传端口", strconv.Itoa(config.DefaultUploadPort)).Grow(1).Changed() {
+								changed = true
+								m.resetUploadTestState()
+							}
+						})
+						ui.Row().Grow(3).Basis(0).Items(ui.Center).Gap(6).Children(func() {
+							ui.Text("路径").FontSize(12).Muted()
+							if ui.TextField(&m.settings.uploadPath, "远程上传路径", config.DefaultUploadPath).Grow(1).Changed() {
+								changed = true
+								m.resetUploadTestState()
+							}
+						})
+						testBusy, _, _, _ := m.snapshotUploadTestState()
+						btnLabel := "测试"
+						if testBusy {
+							btnLabel = "测试中..."
+						}
+						if ui.Button(btnLabel).Outline().Disabled(testBusy).Shrink(0).Clicked() {
+							m.triggerUploadURLTest()
 						}
 					})
-					ui.Row().Width(136).Items(ui.Center).Gap(6).Children(func() {
-						ui.Text("端口").FontSize(12).Muted()
-						if ui.TextField(&m.settings.uploadPort, "远程上传端口", strconv.Itoa(config.DefaultUploadPort)).Grow(1).Changed() {
-							changed = true
+					testBusy, testHasRes, testOK, testMsg := m.snapshotUploadTestState()
+					if testHasRes && testMsg != "" {
+						statusColor := ui.PageTheme().MutedForeground
+						if !testBusy {
+							if testOK {
+								statusColor = ui.PageTheme().Success
+							} else {
+								statusColor = ui.PageTheme().Danger
+							}
 						}
-					})
-					ui.Row().Grow(3).Basis(0).Items(ui.Center).Gap(6).Children(func() {
-						ui.Text("路径").FontSize(12).Muted()
-						if ui.TextField(&m.settings.uploadPath, "远程上传路径", config.DefaultUploadPath).Grow(1).Changed() {
-							changed = true
-						}
-					})
+						ui.Wrap(testMsg).FontSize(settingDescFontSize).Color(statusColor)
+					}
 				})
 			},
+		)
+	}
+	rowRemoteSavePath := func() {
+		settingInfoRow(
+			settingRowMeta{
+				Title:       "服务器存储路径",
+				Description: "上传请求体中的 uploadPath 字段，默认界面只读展示。",
+			},
+			m.settings.remoteSavePath,
+			config.DefaultRemoteSavePath,
 		)
 	}
 	rowPollInterval := func() {
@@ -424,17 +567,27 @@ func (m *Model) renderSettingsView() {
 		}
 	}
 	rowAllowedExt := func() {
-		if settingTextRow(
+		display := strings.TrimSpace(m.settings.allowedExtensions)
+		if display == "" {
+			display = ".jpg"
+		}
+		settingRow(
 			settingRowMeta{
 				Title:       "允许扩展名",
-				Description: "逗号分隔的监控文件后缀白名单，自动忽略 .tmp / .part 等临时文件。",
+				Description: "逗号分隔的监控文件后缀白名单，默认 .jpg，自动忽略 .tmp / .part 等临时文件。",
 			},
-			&m.settings.allowedExtensions,
-			".png, .jpg, .jpeg, .bmp, .tif, .tiff",
-			280,
-		) {
-			changed = true
-		}
+			func() {
+				ui.Wrap(display).
+					FontSize(settingDescFontSize + 1).
+					Muted().
+					MaxWidth(300).
+					TextEnd()
+				if ui.Button("修改").Outline().Small().Clicked() {
+					m.allowedExtDraft = m.settings.allowedExtensions
+					m.allowedExtModalOpen = true
+				}
+			},
+		)
 	}
 	rowScanExisting := func() {
 		if settingSwitchRow(
@@ -451,7 +604,7 @@ func (m *Model) renderSettingsView() {
 		if settingNumberRow(
 			settingRowMeta{
 				Title:       "并发 Worker 数",
-				Description: "同时处理的图片数，建议不超过 CPU 核数，范围 1 至 64，默认 6。",
+				Description: "同时处理的图片数，建议不超过 CPU 核数，范围 1 至 64，默认 2。",
 			},
 			m.settings.numConcurrency,
 			&m.settings.concurrency,
@@ -621,45 +774,22 @@ func (m *Model) renderSettingsView() {
 		}
 	}
 
-	modelDir := strings.TrimSpace(m.settings.qr.ModelDir)
-	if modelDir == "" {
-		modelDir = config.Default().QRCode.ModelDir
-	}
-	rowModelDir := func() {
-		settingRow(
-			settingRowMeta{
-				Title:       "model落盘路径",
-				Description: "WeChatQRCode 识别模型文件释放的本地目录（只读）。",
-			},
-			func() {
-				ui.Wrap(modelDir).
-					FontSize(settingDescFontSize + 1).
-					Muted().
-					MaxWidth(360).
-					TextEnd()
-				if ui.Button("复制").Outline().Small().Clicked() {
-					_ = ui.SetClipboardText(modelDir)
-				}
-			},
-		)
-	}
-
 	searchCatalog := []settingSearchItem{
 		{keywords: "监听目录 scanImg read_path 路径 扫描", render: rowReadPath},
 		{keywords: "备份目录 归档 删除 back_path 路径", render: rowBackPath},
 		{keywords: "远程上传地址 IP 端口 路径 url http upload", render: rowUploadAddr},
+		{keywords: "服务器存储路径 uploadPath remote_save_path 远程 目录", render: rowRemoteSavePath},
 		{keywords: "轮询间隔 ms 扫描周期 poll", render: rowPollInterval},
 		{keywords: "上传重试次数 退避 重试 retry", render: rowUploadRetry},
 		{keywords: "连接超时 ms http 超时 connect timeout", render: rowConnectTimeout},
 		{keywords: "读取超时 ms 响应 超时 read timeout", render: rowReadTimeout},
 		{keywords: "稳定检测间隔 ms 写完 文件 stable delay", render: rowStableDelay},
 		{keywords: "稳定检测次数 连续 文件 stable retries", render: rowStableRetries},
-		{keywords: "允许扩展名 后缀 png jpg bmp tif 白名单 ext", render: rowAllowedExt},
+		{keywords: "允许扩展名 后缀 jpg png bmp tif 白名单 ext", render: rowAllowedExt},
 		{keywords: "启动监控时扫描存量图片 历史 存量 scan existing", render: rowScanExisting},
 		{keywords: "并发 Worker 数 线程 CPU concurrency", render: rowConcurrency},
 		{keywords: "队列容量 缓冲 任务 queue", render: rowQueueSize},
 		{keywords: "停机等待 秒 排空 优雅关闭 shutdown", render: rowShutdownWait},
-		{keywords: "model落盘路径 模型 目录 wechat qrcode", render: rowModelDir},
 		{keywords: "启动时自动开启本地 HTTP 调试服务 ScanController 开关 http", render: rowHTTPEnabled},
 		{keywords: "监听地址 127.0.0.1 host http 调试", render: rowHTTPHost},
 		{keywords: "监听端口 51706 port http 调试", render: rowHTTPPort},
@@ -785,9 +915,10 @@ func (m *Model) renderSettingsView() {
 
 				if ui.Button("恢复默认参数").Secondary().FillWidth().Clicked() {
 					m.settings.loadFromConfig(config.Default())
+					m.resetUploadTestState()
 					m.saveSettings(true)
 				}
-				ui.Wrap("修改后自动保存 | 带 * 为启动监控必填项").FontSize(11).Muted()
+				ui.Wrap("修改自动保存 | 带 * 为启动监控必填项").FontSize(11).Muted()
 			})
 
 		// Right detail pane: independently scrollable active category or search results.
@@ -829,6 +960,7 @@ func (m *Model) renderSettingsView() {
 							rowReadPath,
 							rowBackPath,
 							rowUploadAddr,
+							rowRemoteSavePath,
 						)
 						advSummary := fmt.Sprintf(
 							"轮询 %dms · 重试 %d 次 · 超时 %d/%dms · 稳定 %dms×%d",
@@ -861,11 +993,6 @@ func (m *Model) renderSettingsView() {
 							rowConcurrency,
 							rowQueueSize,
 							rowShutdownWait,
-						)
-						settingSection(
-							"识别引擎与运行目录",
-							"原生 WeChatQRCode 识别模型落盘位置（只读）",
-							rowModelDir,
 						)
 
 					case settingsCatHTTP:
@@ -950,6 +1077,7 @@ func (m *Model) saveSettings(resetDefault bool) {
 	}
 
 	m.deps.Config = next
+	m.setDarkMode(next.App.DarkMode)
 	if m.deps.OnConfigChange != nil {
 		m.deps.OnConfigChange(next)
 	}
