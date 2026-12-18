@@ -157,10 +157,10 @@ func Default() *Config {
 		},
 		Barcode: BarcodeConfig{
 			Enabled:   true,
-			X:         800,
-			Y:         0,
-			Width:     1200,
-			Height:    600,
+			X:         300,
+			Y:         30,
+			Width:     290,
+			Height:    100,
 			TryHarder: true,
 			Formats: []string{
 				"CODE_128",

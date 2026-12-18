@@ -85,11 +85,59 @@ func buildReaderForFormat(name string) (gozxing.BarcodeFormat, gozxing.Reader, b
 	}
 }
 
+// upscalePasses lists the fallback preprocessing passes applied when direct
+// decoding fails. Dense barcodes (less than ~1 pixel per module) only decode
+// after bilinear upscaling, optionally followed by fixed-threshold binarization.
+var upscalePasses = []struct {
+	scale     int
+	threshold uint8 // 0 means no binarization
+}{
+	{3, 0},
+	{4, 160},
+	{2, 128},
+	{6, 128},
+}
+
+// maxScaledPixels caps the pixel count of an upscaled copy so that large crops
+// (or full images) do not trigger expensive preprocessing passes.
+const maxScaledPixels = 1_500_000
+
 // Decode attempts to decode a 1D barcode from the entire image.
+// If direct decoding fails, it retries on bilinear-upscaled (and binarized) copies.
 func (r *Recognizer) Decode(img image.Image) (string, error) {
 	if img == nil {
 		return "", nil
 	}
+	text, err := r.decodeOnce(img)
+	if err != nil || text != "" {
+		return text, err
+	}
+	b := img.Bounds()
+	var gray *image.Gray
+	for _, p := range upscalePasses {
+		if b.Dx()*p.scale*b.Dy()*p.scale > maxScaledPixels {
+			continue
+		}
+		if gray == nil {
+			gray = toGray(img)
+		}
+		scaled := upscaleBilinear(gray, p.scale)
+		if p.threshold > 0 {
+			binarize(scaled, p.threshold)
+		}
+		text, err = r.decodeOnce(scaled)
+		if err != nil {
+			return "", err
+		}
+		if text != "" {
+			r.logger.Debug("条码经放大预处理后识别成功", slog.Int("scale", p.scale), slog.Int("threshold", int(p.threshold)))
+			return text, nil
+		}
+	}
+	return "", nil
+}
+
+func (r *Recognizer) decodeOnce(img image.Image) (string, error) {
 	bmp, err := gozxing.NewBinaryBitmapFromImage(img)
 	if err != nil {
 		return "", fmt.Errorf("create binary bitmap: %w", err)

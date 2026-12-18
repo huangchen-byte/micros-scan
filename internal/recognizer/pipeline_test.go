@@ -86,7 +86,7 @@ func TestPipelineQRPriorityAndBarcodeFallback(t *testing.T) {
 	if res == nil || res.Code != "BAR-999_B" || res.RawCode != "BAR-999" || res.Source != "barcode" {
 		t.Fatalf("unexpected barcode fallback result: %+v", res)
 	}
-	if bar.lastW != 1200 || bar.lastH != 600 || bar.lastX != 800 {
+	if bar.lastW != 290 || bar.lastH != 100 || bar.lastX != 300 || bar.lastY != 30 {
 		t.Fatalf("unexpected crop forwarded: (%d,%d,%d,%d)", bar.lastX, bar.lastY, bar.lastW, bar.lastH)
 	}
 }
