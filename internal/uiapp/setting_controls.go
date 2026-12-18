@@ -129,23 +129,23 @@ type settingPathOptions struct {
 // settingSection renders a titled group header followed by a bordered card
 // container whose rows are automatically separated by 1px hairline dividers.
 func settingSection(title, description string, rows ...func()) {
-	settingSectionFull(title, "", description, nil, rows...)
+	settingSectionFull(title, "", "", description, nil, rows...)
 }
 
 // settingSectionWithTooltip renders a titled group header with a hover-only '?'
-// help icon beside the title.
-func settingSectionWithTooltip(title, titleTooltip, description string, rows ...func()) {
-	settingSectionFull(title, titleTooltip, description, nil, rows...)
+// help icon beside the title. When tooltipLabel is empty, title+"说明" is used.
+func settingSectionWithTooltip(title, tooltipLabel, titleTooltip, description string, rows ...func()) {
+	settingSectionFull(title, tooltipLabel, titleTooltip, description, nil, rows...)
 }
 
 // settingSectionWithExtra renders a titled group header with an optional
 // right-aligned action area (extra), followed by a bordered card container
 // whose rows are automatically separated by 1px hairline dividers.
 func settingSectionWithExtra(title, description string, extra func(), rows ...func()) {
-	settingSectionFull(title, "", description, extra, rows...)
+	settingSectionFull(title, "", "", description, extra, rows...)
 }
 
-func settingSectionFull(title, titleTooltip, description string, extra func(), rows ...func()) {
+func settingSectionFull(title, titleTooltipLabel, titleTooltip, description string, extra func(), rows ...func()) {
 	theme := ui.PageTheme()
 	rim := theme.Foreground
 	rim.Alpha *= 0.12
@@ -158,10 +158,14 @@ func settingSectionFull(title, titleTooltip, description string, extra func(), r
 						ui.Row().Items(ui.Center).Gap(6).Children(func() {
 							ui.Text(title).FontSize(settingSectionTitleSz).Weight(gfx.WeightSemibold)
 							if titleTooltip != "" {
+								hitLabel := strings.TrimSpace(titleTooltipLabel)
+								if hitLabel == "" {
+									hitLabel = title + "说明"
+								}
 								ui.Icon(settingHelpIcon).
 									Size(15, 15).
 									Muted().
-									HitWith(ui.ID(), "最近处理记录说明", gfx.HitOptions{SkipFocus: true}).
+									HitWith(ui.ID(), hitLabel, gfx.HitOptions{SkipFocus: true}).
 									HitOutset(4, 4, 4, 4).
 									Hover(ui.Look{}.Color(theme.Foreground)).
 									Tooltip(titleTooltip).
@@ -208,6 +212,8 @@ func settingCollapsibleSection(title, countLabel, summary string, open *bool, ro
 	rim.Alpha *= 0.12
 	hoverBg := theme.Foreground
 	hoverBg.Alpha = 0.04
+	pressedBg := theme.Foreground
+	pressedBg.Alpha = 0.08
 
 	ui.Column().
 		FillWidth().
@@ -220,6 +226,8 @@ func settingCollapsibleSection(title, countLabel, summary string, open *bool, ro
 				PadX(settingRowPadX).
 				PadY(settingRowPadY).
 				Hover(ui.Look{}.Background(hoverBg)).
+				Pressed(ui.Look{}.Background(pressedBg)).
+				Focus(ui.Look{}.Ring(3, theme.Ring)).
 				Children(func() {
 					ui.Row().FillWidth().Items(ui.Center).Gap(12).Children(func() {
 						ui.Column().Grow(1).Basis(0).Gap(2).Children(func() {
@@ -384,6 +392,7 @@ func settingPathRow(meta settingRowMeta, value string, opts settingPathOptions) 
 					Shrink(0).
 					Hover(ui.Look{}.Background(hoverBg)).
 					Pressed(ui.Look{}.Background(pressedBg)).
+					Focus(ui.Look{}.Ring(3, theme.Ring)).
 					Tooltip(copyLabel).
 					TooltipOn(ui.TooltipBottom).
 					Children(func() {

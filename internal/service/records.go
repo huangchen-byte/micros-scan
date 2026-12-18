@@ -42,6 +42,7 @@ type Stats struct {
 type RecordStore struct {
 	mu       sync.RWMutex
 	capacity int
+	version  uint64
 	records  []TaskRecord
 	stats    Stats
 }
@@ -70,6 +71,7 @@ func (s *RecordStore) Add(rec TaskRecord) {
 	} else {
 		s.records = append([]TaskRecord{rec}, s.records...)
 	}
+	s.version++
 }
 
 // Update replaces an existing record with the same ID and adjusts status counters.
@@ -85,6 +87,7 @@ func (s *RecordStore) Update(rec TaskRecord) bool {
 				s.incStatusLocked(rec.Status, 1)
 			}
 			s.records[i] = rec
+			s.version++
 			return true
 		}
 	}
@@ -112,6 +115,16 @@ func (s *RecordStore) Get(id string) (TaskRecord, bool) {
 		}
 	}
 	return TaskRecord{}, false
+}
+
+// VersionAndStats returns the monotonic record mutation counter and current cumulative stats without copying records.
+func (s *RecordStore) VersionAndStats(inQueue int64) (uint64, Stats) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	st := s.stats
+	st.InQueue = inQueue
+	return s.version, st
 }
 
 // Snapshot returns a copy of all retained records and cumulative stats.

@@ -1558,3 +1558,229 @@ func TestDarkModeSwitchThumbContrastsWithTrack(t *testing.T) {
 		t.Fatalf("expected dark-mode ON switch to paint both Primary track (%v) and PrimaryForeground thumb (%v)", sawTrack, sawThumb)
 	}
 }
+
+func TestDebugResultTextSelectionAndCustomButtonFocusRing(t *testing.T) {
+	tmp := t.TempDir()
+	imgPath := filepath.Join(tmp, "barcode_select.png")
+	createSampleBarcodePNG(t, imgPath, "UI-DBG-SEL-01")
+
+	cfg := config.Default()
+	cfg.QRCode.Enabled = false
+	cfg.Barcode.Width = 0
+	cfg.Barcode.Height = 0
+	bar := barcode.NewRecognizer(cfg.Barcode.Formats, true, nil)
+	pipeline := recognizer.NewPipeline(nil, bar, cfg, nil)
+
+	m := NewModel(Deps{
+		Config:   cfg,
+		Manager:  &fakeMonitor{},
+		Pipeline: pipeline,
+		Platform: &fakePlatform{pickedFile: imgPath},
+	})
+	driver := openHeadless(t, m)
+
+	// Tab into the custom header theme toggle button and verify its focus ring is painted.
+	var themeHit gfx.Hit
+	var foundThemeHit bool
+	for _, h := range driver.Snapshot().Hits {
+		if h.Label == "切换到暗色模式" {
+			themeHit = h
+			foundThemeHit = true
+			break
+		}
+	}
+	if !foundThemeHit {
+		t.Fatal("expected 切换到暗色模式 button in snapshot hits")
+	}
+	ringColor := m.Theme().Ring
+	countRingNear := func(snap app.Snapshot, target gfx.Rect) int {
+		pad := float32(6)
+		n := 0
+		for _, prim := range snap.Primitives {
+			if prim.Color != ringColor {
+				continue
+			}
+			r := prim.Bounds
+			if r.Width == 0 && r.Height == 0 {
+				pt := prim.Points[0]
+				if pt.X < target.X-pad || pt.X > target.X+target.Width+pad ||
+					pt.Y < target.Y-pad || pt.Y > target.Y+target.Height+pad {
+					continue
+				}
+				n++
+				continue
+			}
+			if r.X+r.Width < target.X-pad || r.X > target.X+target.Width+pad ||
+				r.Y+r.Height < target.Y-pad || r.Y > target.Y+target.Height+pad {
+				continue
+			}
+			n++
+		}
+		return n
+	}
+	primsBefore := countRingNear(driver.Snapshot(), themeHit.Bounds)
+
+	focusedThemeBtn := false
+	for i := 0; i < 16; i++ {
+		if err := driver.Key(gfx.KeyTab, 0); err != nil {
+			t.Fatal(err)
+		}
+		if driver.Snapshot().Focused == themeHit.ID {
+			focusedThemeBtn = true
+			break
+		}
+	}
+	if !focusedThemeBtn {
+		t.Fatal("expected Tab navigation to focus custom header button 切换到暗色模式")
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	primsAfter := countRingNear(driver.Snapshot(), themeHit.Bounds)
+	if primsAfter <= primsBefore {
+		t.Fatalf("expected focus ring primitives painted around focused custom header button (before=%d, after=%d)", primsBefore, primsAfter)
+	}
+
+	// Switch to debug tab, run recognition, and verify read-only output is selectable.
+	clickControl(t, driver, "识别调试")
+	clickControl(t, driver, "选择图片")
+	clickControl(t, driver, "开始识别")
+	if !hasLabel(driver, "UI-DBG-SEL-01_B") {
+		t.Fatal("expected recognized barcode result UI-DBG-SEL-01_B in debug output")
+	}
+	m.debug.resultSelection.SelectAll()
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if !m.debug.resultSelection.Has() {
+		t.Fatal("expected TextSelectionArea to hold a selection after SelectAll")
+	}
+	if got := m.debug.resultSelection.Text(); !strings.Contains(got, "UI-DBG-SEL-01_B") {
+		t.Fatalf("expected selected debug output text to contain UI-DBG-SEL-01_B, got %q", got)
+	}
+}
+
+type versionedFakeMonitor struct {
+	*fakeMonitor
+	version       uint64
+	snapshotCalls int
+}
+
+func (v *versionedFakeMonitor) RecordsVersion() (uint64, service.Stats) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.version, v.stats
+}
+
+func (v *versionedFakeMonitor) Snapshot() ([]service.TaskRecord, service.Stats) {
+	v.mu.Lock()
+	v.snapshotCalls++
+	v.mu.Unlock()
+	return v.fakeMonitor.Snapshot()
+}
+
+func TestVersionedDashboardAndLogsCacheSkipsRedundantSnapshots(t *testing.T) {
+	vm := &versionedFakeMonitor{
+		fakeMonitor: &fakeMonitor{
+			records: []service.TaskRecord{
+				{
+					ID:             "rec-1",
+					TraceID:        "tid-1",
+					FileName:       "page1.jpg",
+					RecognizedCode: "QR-001",
+					Engine:         "qrcode",
+					Status:         service.StatusSuccess,
+					DurationMS:     12,
+					Timestamp:      time.Now(),
+				},
+			},
+			stats: service.Stats{Total: 1, Success: 1},
+		},
+		version: 1,
+	}
+	ring := logging.NewRingBuffer(50)
+	ring.Append(logging.Entry{
+		Time:    time.Now(),
+		Level:   slog.LevelInfo,
+		TraceID: "tid-1",
+		Message: "初始日志记录",
+	})
+
+	m := NewModel(Deps{
+		Config:    config.Default(),
+		Manager:   vm,
+		LogBuffer: ring,
+	})
+	driver := openHeadless(t, m)
+
+	if vm.snapshotCalls != 1 {
+		t.Fatalf("expected 1 initial Snapshot call, got %d", vm.snapshotCalls)
+	}
+	if !hasText(driver, "page1.jpg") {
+		t.Fatal("expected initial record page1.jpg rendered on dashboard")
+	}
+
+	// Repainting without record mutations must reuse the cached slice without calling Snapshot again.
+	for i := 0; i < 3; i++ {
+		if err := driver.Paint(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if vm.snapshotCalls != 1 {
+		t.Fatalf("expected cached dashboard repaint to skip Snapshot (want 1, got %d)", vm.snapshotCalls)
+	}
+
+	// Advancing version must invalidate cache and render the new record.
+	vm.mu.Lock()
+	vm.records = append([]service.TaskRecord{
+		{
+			ID:             "rec-2",
+			TraceID:        "tid-2",
+			FileName:       "page2.jpg",
+			RecognizedCode: "QR-002",
+			Engine:         "qrcode",
+			Status:         service.StatusSuccess,
+			DurationMS:     9,
+			Timestamp:      time.Now(),
+		},
+	}, vm.records...)
+	vm.stats.Total = 2
+	vm.stats.Success = 2
+	vm.version++
+	vm.mu.Unlock()
+
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if vm.snapshotCalls != 2 {
+		t.Fatalf("expected Snapshot called once after version bump (want 2, got %d)", vm.snapshotCalls)
+	}
+	if !hasText(driver, "page2.jpg") {
+		t.Fatal("expected new record page2.jpg rendered after version bump")
+	}
+
+	// Verify live logs view tracks RingBuffer.Version() across Append and Clear.
+	clickControl(t, driver, "实时日志")
+	if !hasText(driver, "初始日志记录") {
+		t.Fatal("expected initial log entry rendered")
+	}
+	v1 := m.logs.cachedVersion
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if m.logs.cachedVersion != v1 {
+		t.Fatalf("expected cached log version %d unchanged across idle repaint, got %d", v1, m.logs.cachedVersion)
+	}
+	ring.Append(logging.Entry{
+		Time:    time.Now(),
+		Level:   slog.LevelInfo,
+		TraceID: "tid-2",
+		Message: "新增日志记录",
+	})
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if !hasText(driver, "新增日志记录") || m.logs.cachedVersion <= v1 {
+		t.Fatal("expected appended log entry rendered and cachedVersion advanced")
+	}
+}

@@ -111,6 +111,7 @@ type Model struct {
 
 	recordStatusFilter string
 	recordsPager       pagination.State
+	recordsCache       dashboardRecordsCache
 
 	debug    debugState
 	settings settingsForm
@@ -382,6 +383,23 @@ func (m *Model) WindowBorderColor() app.Color {
 	}
 }
 
+var appTabs = []Tab{TabDashboard, TabDebug, TabSettings, TabLogs}
+
+func appTabLabel(t Tab) string {
+	switch t {
+	case TabDashboard:
+		return "监控台"
+	case TabDebug:
+		return "识别调试"
+	case TabSettings:
+		return "配置管理"
+	case TabLogs:
+		return "实时日志"
+	default:
+		return ""
+	}
+}
+
 // Page renders the root Micros Scan UI on every Viva paint pass.
 func (m *Model) Page() {
 	if m.deps.OnInvalidate == nil {
@@ -390,21 +408,6 @@ func (m *Model) Page() {
 		}
 	}
 	theme := ui.PageTheme()
-	tabs := []Tab{TabDashboard, TabDebug, TabSettings, TabLogs}
-	tabLabel := func(t Tab) string {
-		switch t {
-		case TabDashboard:
-			return "监控台"
-		case TabDebug:
-			return "识别调试"
-		case TabSettings:
-			return "配置管理"
-		case TabLogs:
-			return "实时日志"
-		default:
-			return ""
-		}
-	}
 
 	leading, trailing := ui.TitlebarInsets()
 
@@ -424,7 +427,7 @@ func (m *Model) Page() {
 						ui.Row().
 							PadX(7).
 							PadY(2).
-							Radius(999).
+							Radius(gfx.RadiusFull).
 							Background(theme.Muted).
 							Border(1, rim).
 							Items(ui.Center).
@@ -445,7 +448,7 @@ func (m *Model) Page() {
 
 		ui.Column().Fill().PadX(16).PadTop(12).PadBottom(16).Gap(12).Children(func() {
 			ui.Row().FillWidth().Items(ui.Center).Gap(12).Children(func() {
-				ui.Tabs(&m.activeTab, tabs, tabLabel)
+				ui.Tabs(&m.activeTab, appTabs, appTabLabel)
 			})
 
 			if m.bannerText != "" {
@@ -680,6 +683,8 @@ func (m *Model) renderHeaderBadges() {
 	theme := ui.PageTheme()
 	hoverBg := theme.Foreground
 	hoverBg.Alpha = 0.08
+	pressedBg := theme.Foreground
+	pressedBg.Alpha = 0.14
 	icon := themeMoonIcon
 	tip := "切换到暗色模式"
 	if m.darkMode {
@@ -694,6 +699,8 @@ func (m *Model) renderHeaderBadges() {
 		Justify(ui.Center).
 		Shrink(0).
 		Hover(ui.Look{}.Background(hoverBg)).
+		Pressed(ui.Look{}.Background(pressedBg)).
+		Focus(ui.Look{}.Ring(3, theme.Ring)).
 		Tooltip(tip).
 		TooltipOn(ui.TooltipBottom).
 		Children(func() {

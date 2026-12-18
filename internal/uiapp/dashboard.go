@@ -26,6 +26,41 @@ var zhPaginationLabels = pagination.Labels{
 	PerPage:  "每页条数",
 }
 
+type versionedRecordMonitor interface {
+	RecordsVersion() (uint64, service.Stats)
+}
+
+type dashboardRecordsCache struct {
+	versioned  bool
+	version    uint64
+	hasTitle   bool
+	filter     string
+	allCount   int
+	matchCount int
+	filtered   []service.TaskRecord
+	title      string
+}
+
+var dashboardRecordFilters = []string{
+	"",
+	string(service.StatusSuccess),
+	string(service.StatusFailed),
+	string(service.StatusError),
+}
+
+func dashboardRecordFilterLabel(v string) string {
+	switch service.TaskStatus(v) {
+	case service.StatusSuccess:
+		return "上传成功"
+	case service.StatusFailed:
+		return "上传失败"
+	case service.StatusError:
+		return "识别异常"
+	default:
+		return "全部"
+	}
+}
+
 func paginateSlice[T any](items []T, page, pageSize int) ([]T, int, int) {
 	if pageSize <= 0 {
 		pageSize = defaultListPageSize
@@ -92,7 +127,7 @@ func renderSuccessPill(label string) {
 	ui.Row().
 		PadX(9).
 		PadY(2).
-		Radius(999).
+		Radius(gfx.RadiusFull).
 		Background(bg).
 		Items(ui.Center).
 		Shrink(0).
@@ -101,13 +136,58 @@ func renderSuccessPill(label string) {
 		})
 }
 
+func (m *Model) updateDashboardRecordsCache(records []service.TaskRecord, version uint64, versioned bool) {
+	filtered := m.recordsCache.filtered[:0]
+	if m.recordStatusFilter == "" {
+		filtered = append(filtered, records...)
+	} else {
+		for _, r := range records {
+			if string(r.Status) == m.recordStatusFilter {
+				filtered = append(filtered, r)
+			}
+		}
+	}
+	allCount := len(records)
+	matchCount := len(filtered)
+	if !m.recordsCache.hasTitle ||
+		m.recordsCache.allCount != allCount ||
+		m.recordsCache.matchCount != matchCount ||
+		m.recordsCache.filter != m.recordStatusFilter {
+		if m.recordStatusFilter != "" {
+			m.recordsCache.title = fmt.Sprintf("最近处理记录 (%d / %d)", matchCount, allCount)
+		} else {
+			m.recordsCache.title = fmt.Sprintf("最近处理记录 (%d)", allCount)
+		}
+		m.recordsCache.hasTitle = true
+	}
+	m.recordsCache.versioned = versioned
+	m.recordsCache.version = version
+	m.recordsCache.filter = m.recordStatusFilter
+	m.recordsCache.allCount = allCount
+	m.recordsCache.matchCount = matchCount
+	m.recordsCache.filtered = filtered
+}
+
 func (m *Model) renderDashboard() {
-	var records []service.TaskRecord
 	var stats service.Stats
 	running := false
 	if m.deps.Manager != nil {
 		running = m.deps.Manager.Running()
-		records, stats = m.deps.Manager.Snapshot()
+		if vm, ok := m.deps.Manager.(versionedRecordMonitor); ok {
+			ver, st := vm.RecordsVersion()
+			stats = st
+			if !m.recordsCache.versioned || m.recordsCache.version != ver || m.recordsCache.filter != m.recordStatusFilter {
+				records, snapStats := m.deps.Manager.Snapshot()
+				stats = snapStats
+				m.updateDashboardRecordsCache(records, ver, true)
+			}
+		} else {
+			records, snapStats := m.deps.Manager.Snapshot()
+			stats = snapStats
+			m.updateDashboardRecordsCache(records, 0, false)
+		}
+	} else {
+		m.updateDashboardRecordsCache(nil, 0, false)
 	}
 
 	ui.Column().FillWidth().Gap(settingSectionGap).Children(func() {
@@ -197,42 +277,14 @@ func (m *Model) renderDashboard() {
 		})
 
 		// Section 2: Recent task records
-		recordFilters := []string{
-			"",
-			string(service.StatusSuccess),
-			string(service.StatusFailed),
-			string(service.StatusError),
-		}
-		recordFilterLabel := func(v string) string {
-			switch service.TaskStatus(v) {
-			case service.StatusSuccess:
-				return "上传成功"
-			case service.StatusFailed:
-				return "上传失败"
-			case service.StatusError:
-				return "识别异常"
-			default:
-				return "全部"
-			}
-		}
-		filteredRecords := records
-		if m.recordStatusFilter != "" {
-			filteredRecords = make([]service.TaskRecord, 0, len(records))
-			for _, r := range records {
-				if string(r.Status) == m.recordStatusFilter {
-					filteredRecords = append(filteredRecords, r)
-				}
-			}
-		}
+		filteredRecords := m.recordsCache.filtered
+		totalRecords := m.recordsCache.allCount
 		pageRecords, currentPage, _ := paginateSlice(filteredRecords, m.recordsPager.Page, m.recordsPager.PageSize)
 		m.recordsPager.Page = currentPage
 
-		sectionTitle := fmt.Sprintf("最近处理记录 (%d)", len(records))
-		if m.recordStatusFilter != "" {
-			sectionTitle = fmt.Sprintf("最近处理记录 (%d / %d)", len(filteredRecords), len(records))
-		}
 		settingSectionWithTooltip(
-			sectionTitle,
+			m.recordsCache.title,
+			"最近处理记录说明",
 			"仅在内存中保留最近 500 条处理记录，超出后自动淘汰最早记录，且不落盘存储（重启程序后清空）；完整处理日志已同步写入本地日志目录。",
 			"支持按处理状态筛选与分页浏览，展示处理结果明细",
 			func() {
@@ -242,8 +294,8 @@ func (m *Model) renderDashboard() {
 						Description: "按处理结果筛选最近处理记录，支持自定义每页展示条数。",
 					},
 					&m.recordStatusFilter,
-					recordFilters,
-					recordFilterLabel,
+					dashboardRecordFilters,
+					dashboardRecordFilterLabel,
 				) {
 					m.recordsPager.Page = 1
 				}
@@ -251,7 +303,7 @@ func (m *Model) renderDashboard() {
 			func() {
 				if len(filteredRecords) == 0 {
 					emptyMsg := "暂无处理记录，启动监控并向监听目录投放图片后将在此实时显示。"
-					if len(records) > 0 {
+					if totalRecords > 0 {
 						emptyMsg = "当前筛选条件下暂无处理记录。"
 					}
 					ui.Row().FillWidth().PadX(settingRowPadX).PadY(18).Children(func() {
@@ -426,6 +478,10 @@ func renderStatCard(label, tooltip string, value int64, accent ui.Color, onClick
 			})
 			if onClick != nil {
 				btn := ui.ButtonBase("打开" + label + "目录").
+					Radius(theme.Metrics.RadiusControl).
+					Hover(ui.Look{}.Opacity(0.9)).
+					Pressed(ui.Look{}.Opacity(0.72)).
+					Focus(ui.Look{}.Ring(3, theme.Ring)).
 					Tooltip("点击打开" + label + "对应文件夹").
 					TooltipOn(ui.TooltipBottom)
 				if btn.Children(func() {
@@ -438,7 +494,8 @@ func renderStatCard(label, tooltip string, value int64, accent ui.Color, onClick
 							Background(accent).
 							Opacity(0.55).
 							StateFrom(btn).
-							Hover(ui.Look{}.Opacity(1))
+							Hover(ui.Look{}.Opacity(1)).
+							Focus(ui.Look{}.Opacity(1))
 					})
 				}).Clicked() {
 					onClick()

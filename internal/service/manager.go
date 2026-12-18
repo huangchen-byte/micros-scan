@@ -97,6 +97,11 @@ func (m *Manager) UpdateConfig(cfg *config.Config) {
 	m.notify()
 }
 
+// RecordsVersion returns the monotonic record mutation counter and aggregate stats without copying the records slice.
+func (m *Manager) RecordsVersion() (uint64, Stats) {
+	return m.store.VersionAndStats(m.inQueue.Load())
+}
+
 // Snapshot returns current task records and aggregate stats.
 func (m *Manager) Snapshot() ([]TaskRecord, Stats) {
 	return m.store.Snapshot(m.inQueue.Load())

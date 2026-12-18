@@ -29,6 +29,7 @@ type Entry struct {
 type RingBuffer struct {
 	mu       sync.RWMutex
 	capacity int
+	version  uint64
 	entries  []Entry
 	onChange func()
 }
@@ -51,6 +52,13 @@ func (rb *RingBuffer) SetOnChange(fn func()) {
 	rb.mu.Unlock()
 }
 
+// Version returns a monotonic counter incremented on every Append or Clear.
+func (rb *RingBuffer) Version() uint64 {
+	rb.mu.RLock()
+	defer rb.mu.RUnlock()
+	return rb.version
+}
+
 // Append adds an entry to the ring buffer, evicting the oldest if at capacity.
 func (rb *RingBuffer) Append(e Entry) {
 	rb.mu.Lock()
@@ -60,6 +68,7 @@ func (rb *RingBuffer) Append(e Entry) {
 	} else {
 		rb.entries = append(rb.entries, e)
 	}
+	rb.version++
 	cb := rb.onChange
 	rb.mu.Unlock()
 	if cb != nil {
@@ -71,6 +80,7 @@ func (rb *RingBuffer) Append(e Entry) {
 func (rb *RingBuffer) Clear() {
 	rb.mu.Lock()
 	rb.entries = rb.entries[:0]
+	rb.version++
 	cb := rb.onChange
 	rb.mu.Unlock()
 	if cb != nil {

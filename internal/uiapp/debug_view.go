@@ -25,14 +25,15 @@ const (
 )
 
 type debugState struct {
-	imagePath  string
-	mode       debugMode
-	cropX      float64
-	cropY      float64
-	cropWidth  float64
-	cropHeight float64
-	outputText string
-	lastErr    string
+	imagePath       string
+	mode            debugMode
+	cropX           float64
+	cropY           float64
+	cropWidth       float64
+	cropHeight      float64
+	outputText      string
+	lastErr         string
+	resultSelection ui.TextSelectionState
 
 	// Retained Viva inputnumber controls (must not be copied after first paint).
 	numCropX      *inputnumber.InputNumber
@@ -51,32 +52,33 @@ func (d *debugState) initControls() {
 	d.numCropHeight = newIntStepper("裁剪高度", 0, 10000, 10)
 }
 
+var debugModes = []debugMode{
+	debugModePipeline,
+	debugModeQRSingle,
+	debugModeQRDedup,
+	debugModeQRRegion,
+	debugModeBarcode,
+}
+
+func debugModeLabel(dm debugMode) string {
+	switch dm {
+	case debugModePipeline:
+		return "双引擎流水线 (QR 优先 -> 条码兜底)"
+	case debugModeQRSingle:
+		return "识别引擎单码识别 (带角点)"
+	case debugModeQRDedup:
+		return "识别引擎多码识别并去重"
+	case debugModeQRRegion:
+		return "识别引擎区域裁剪多码识别"
+	case debugModeBarcode:
+		return "ZXing 一维条码区域识别"
+	default:
+		return string(dm)
+	}
+}
+
 func (m *Model) renderDebugView() {
 	m.debug.initControls()
-
-	modes := []debugMode{
-		debugModePipeline,
-		debugModeQRSingle,
-		debugModeQRDedup,
-		debugModeQRRegion,
-		debugModeBarcode,
-	}
-	modeLabel := func(dm debugMode) string {
-		switch dm {
-		case debugModePipeline:
-			return "双引擎流水线 (QR 优先 -> 条码兜底)"
-		case debugModeQRSingle:
-			return "识别引擎单码识别 (带角点)"
-		case debugModeQRDedup:
-			return "识别引擎多码识别并去重"
-		case debugModeQRRegion:
-			return "识别引擎区域裁剪多码识别"
-		case debugModeBarcode:
-			return "ZXing 一维条码区域识别"
-		default:
-			return string(dm)
-		}
-	}
 
 	ui.Column().FillWidth().Gap(settingSectionGap).Children(func() {
 		// Section 1: Local HTTP debug server
@@ -163,8 +165,8 @@ func (m *Model) renderDebugView() {
 						Description: "选择双引擎流水线、识别引擎专项接口或一维条码区域解码。",
 					},
 					&m.debug.mode,
-					modes,
-					modeLabel,
+					debugModes,
+					debugModeLabel,
 					300,
 				)
 			},
@@ -222,15 +224,17 @@ func (m *Model) renderDebugView() {
 					Description: "展示解码来源、上传结果、角点坐标与耗时",
 				},
 				func() {
-					if m.debug.lastErr != "" {
-						ui.Wrap("错误: " + m.debug.lastErr).FontSize(13).Color(ui.PageTheme().Danger)
+					if m.debug.lastErr == "" && m.debug.outputText == "" {
+						ui.Text("尚未执行识别测试。").FontSize(settingDescFontSize).Muted()
 						return
 					}
-					if m.debug.outputText != "" {
+					ui.TextSelectionArea(&m.debug.resultSelection).FillWidth().Children(func() {
+						if m.debug.lastErr != "" {
+							ui.Wrap("错误: " + m.debug.lastErr).FontSize(13).Color(ui.PageTheme().Danger)
+							return
+						}
 						ui.Wrap(m.debug.outputText).FontSize(13)
-					} else {
-						ui.Text("尚未执行识别测试。").FontSize(settingDescFontSize).Muted()
-					}
+					})
 				},
 			)
 		})

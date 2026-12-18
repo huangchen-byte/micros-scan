@@ -218,7 +218,7 @@ func runDesktop(rt *runtimeStack, autoStartLaunch bool, customConfigPath string)
 			},
 			WindowBorderColor: model.WindowBorderColor,
 			WindowControls:    model.WindowControlsStyle,
-			Invalidator:    inv,
+			Invalidator:       inv,
 			OnCloseRequest: func(allow func()) {
 				rt.shutdownMu.Lock()
 				minTray := rt.cfg.App.MinimizeToTray

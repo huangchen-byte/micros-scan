@@ -15,13 +15,14 @@ func (m *Model) renderSettingsView() {
 	m.settings.initControls()
 	changed := false
 	rows := &settingsRowBinder{m: m, changed: &changed}
-	searchCatalog := rows.searchCatalog()
 
 	theme := ui.PageTheme()
 	rim := theme.Foreground
 	rim.Alpha *= 0.12
 	hoverBg := theme.Foreground
 	hoverBg.Alpha = 0.05
+	pressedBg := theme.Foreground
+	pressedBg.Alpha = 0.10
 
 	type navEntry struct {
 		cat      settingsCategory
@@ -97,9 +98,11 @@ func (m *Model) renderSettingsView() {
 							FillWidth().
 							PadX(10).
 							PadY(8).
-							Radius(theme.Metrics.RadiusControl)
+							Radius(theme.Metrics.RadiusControl).
+							Pressed(ui.Look{}.Background(pressedBg)).
+							Focus(ui.Look{}.Ring(3, theme.Ring))
 						if active {
-							btn = btn.Background(theme.Muted).Border(1, rim)
+							btn = btn.Background(theme.Muted).Border(1, rim).Hover(ui.Look{}.Background(pressedBg))
 						} else {
 							btn = btn.Hover(ui.Look{}.Background(hoverBg))
 						}
@@ -140,6 +143,7 @@ func (m *Model) renderSettingsView() {
 			ui.Scroll().Fill().Children(func() {
 				ui.Column().FillWidth().Gap(settingSectionGap).PadRight(4).Children(func() {
 					if trimmedQuery != "" {
+						searchCatalog := rows.searchCatalog()
 						matched := make([]func(), 0, len(searchCatalog))
 						for _, item := range searchCatalog {
 							if strings.Contains(strings.ToLower(item.keywords), trimmedQuery) {
