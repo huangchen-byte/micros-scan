@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/base"
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/pagination"
@@ -19,6 +21,7 @@ import (
 	"micros-scan/internal/recognizer/barcode"
 	"micros-scan/internal/service"
 	"micros-scan/internal/uploader"
+	"micros-scan/internal/version"
 )
 
 // Tab identifies the active page section in the desktop UI.
@@ -63,6 +66,7 @@ type Deps struct {
 	TestUploadURL  func(ctx context.Context, targetURL string, connectTimeout, readTimeout time.Duration) (uploader.ProbeResult, error)
 	OnConfigChange func(cfg *config.Config)
 	OnInvalidate   func()
+	AppVersion     string
 }
 
 type uploadTestState struct {
@@ -87,9 +91,10 @@ type dirCountState struct {
 type Model struct {
 	deps Deps
 
-	activeTab Tab
-	darkMode  bool
-	theme     gfx.Theme
+	appVersion string
+	activeTab  Tab
+	darkMode   bool
+	theme      gfx.Theme
 
 	bannerText         string
 	bannerIsErr        bool
@@ -110,6 +115,7 @@ type Model struct {
 	debug    debugState
 	settings settingsForm
 	logs     logsState
+	toaster  ui.Toaster
 }
 
 // NewModel initializes a Model from deps (using safe defaults for omitted fields).
@@ -141,8 +147,18 @@ func NewModel(deps ...Deps) *Model {
 		d.Pipeline = recognizer.NewPipeline(nil, bar, d.Config, nil)
 	}
 
+	appVer := strings.TrimSpace(d.AppVersion)
+	if appVer == "" {
+		appVer = version.Display()
+	} else if strings.HasPrefix(appVer, "v") || strings.HasPrefix(appVer, "V") {
+		appVer = "v" + appVer[1:]
+	} else {
+		appVer = "v" + appVer
+	}
+
 	m := &Model{
 		deps:         d,
+		appVersion:   appVer,
 		activeTab:    TabDashboard,
 		darkMode:     d.Config.App.DarkMode,
 		theme:        themeForMode(d.Config.App.DarkMode),
@@ -155,6 +171,11 @@ func NewModel(deps ...Deps) *Model {
 		logs: logsState{
 			levelFilter: "ALL",
 			pager:       pagination.State{Page: 1, PageSize: defaultListPageSize},
+		},
+		toaster: ui.Toaster{
+			Position: ui.ToastTopRight,
+			Timeout:  2 * time.Second,
+			Limit:    3,
 		},
 	}
 	m.debug.initControls()
@@ -178,6 +199,28 @@ func (m *Model) clearErrorBanner() {
 	if m.bannerIsErr {
 		m.setBanner("", false)
 	}
+}
+
+func (m *Model) showSuccessToast(title string) {
+	m.toaster.ShowConfig(title, "", ui.ToastSuccess, ui.ToastConfig{
+		Timeout:   2 * time.Second,
+		HideClose: true,
+	})
+	if m.deps.OnInvalidate != nil {
+		m.deps.OnInvalidate()
+	}
+}
+
+func (m *Model) copyPathToClipboard(path, label string) {
+	p := strings.TrimSpace(path)
+	if p == "" || m.deps.Platform == nil {
+		return
+	}
+	if err := m.deps.Platform.CopyText(p); err != nil {
+		m.setBanner("复制"+label+"失败: "+err.Error(), true)
+		return
+	}
+	m.showSuccessToast("复制成功")
 }
 
 func (m *Model) missingRequiredMonitorFields() []string {
@@ -263,6 +306,15 @@ func themeForMode(dark bool) gfx.Theme {
 		return gfx.DarkTheme()
 	}
 	return gfx.LightTheme()
+}
+
+var appStyles = ui.Styles{
+	Switch: microsSwitchRecipe,
+}
+
+// Styles returns page-wide control recipes for ui.PageConfig.
+func (m *Model) Styles() *ui.Styles {
+	return &appStyles
 }
 
 // Theme returns the pointer to the model's active Viva theme for ui.PageConfig.
@@ -364,7 +416,27 @@ func (m *Model) Page() {
 			Items(ui.Center).Gap(10).
 			MovesWindow().
 			Children(func() {
-				ui.Text("Micros Scan").FontSize(15).Weight(gfx.WeightSemibold)
+				ui.Row().Items(ui.Center).Gap(8).Shrink(0).Children(func() {
+					ui.Text("Micros Scan").FontSize(15).Weight(gfx.WeightSemibold)
+					if m.appVersion != "" {
+						rim := theme.Foreground
+						rim.Alpha *= 0.12
+						ui.Row().
+							PadX(7).
+							PadY(2).
+							Radius(999).
+							Background(theme.Muted).
+							Border(1, rim).
+							Items(ui.Center).
+							Shrink(0).
+							Children(func() {
+								ui.Text(m.appVersion).
+									FontSize(11).
+									Weight(gfx.WeightMedium).
+									Muted()
+							})
+					}
+				})
 				ui.Spacer()
 				m.renderHeaderBadges()
 			})
@@ -432,6 +504,115 @@ func (m *Model) Page() {
 			m.saveSettings(false)
 		}
 	})
+
+	renderToastsBelowTitlebar(&m.toaster, TitlebarHeight)
+}
+
+func renderToastsBelowTitlebar(t *ui.Toaster, topOffset float32) {
+	base.CurrentPage().Toasts(t, func(t *ui.Toaster, scope gfx.Scope) {
+		frame := base.CurrentFrame()
+		canvas := frame.Surface
+		t.SetActed(0)
+		if canvas == nil || len(t.GetToasts()) == 0 {
+			return
+		}
+		queue := t.QueuePtr()
+		queue.Timeout, queue.Limit = t.Timeout, t.Limit
+		now := ui.ClockEpoch.Add(canvas.Now())
+		if id, ok := canvas.ClickTarget(); ok {
+			if at, inside := id.In(scope); inside && at%3 != 0 {
+				if at%3 == ui.ToastAction {
+					t.SetActed(ui.ToastID(at / 3))
+				}
+				t.Close(ui.ToastID(at / 3))
+			}
+		}
+		for {
+			id, ok := queue.Expire(now)
+			if !ok {
+				break
+			}
+			at, _ := id.In(scope)
+			t.Close(ui.ToastID(at / 3))
+		}
+		for i := 0; i < len(t.GetToasts()); i++ {
+			item := &t.GetToasts()[i]
+			if item.GetShown() {
+				continue
+			}
+			evicted, ok := queue.AddFor(t.ID(item.GetN()), now, item.Kind == ui.ToastLoading, item.GetTimeout())
+			item.SetShown(ok)
+			if at, inside := evicted.In(scope); inside {
+				t.Close(ui.ToastID(at / 3))
+				i--
+			}
+		}
+		held := false
+		if at, ok := canvas.Hovered().In(scope); ok && at > 0 {
+			held = true
+		}
+		if at, ok := canvas.Focused().In(scope); ok && at > 0 {
+			held = true
+		}
+		t.SetStack(t.GetStack()[:0])
+		for i := len(t.GetToasts()) - 1; i >= 0; i-- {
+			item := &t.GetToasts()[i]
+			if held {
+				queue.Pause(t.ID(item.GetN()), now)
+			} else {
+				queue.Resume(t.ID(item.GetN()), now)
+			}
+			var dismiss gfx.ID
+			if !item.GetHideClose() {
+				dismiss = scope.At(int(item.GetN())*3 + ui.ToastClose)
+			}
+			toast := components.SonnerToast{
+				Snapshot: components.ToastSnapshot{
+					Title:       item.GetTitle(),
+					Description: item.GetDescription(),
+					Type:        toastKindComponent(item.Kind),
+					SwipeX:      t.SwipeX(ui.ToastID(item.GetN())),
+				},
+				Scope:     t.ID(item.GetN()),
+				DismissID: dismiss,
+			}
+			if item.GetAction() != "" {
+				toast.ActionID, toast.ActionLabel = scope.At(int(item.GetN())*3+ui.ToastAction), item.GetAction()
+			}
+			t.SetStack(append(t.GetStack(), toast))
+		}
+		viewport := frame.GetBounds()
+		if topOffset > 0 && viewport.Height > topOffset {
+			viewport.Y += topOffset
+			viewport.Height -= topOffset
+		}
+		components.PaintSonner(canvas, frame.Palette, viewport, t.GetStack(), components.SonnerOptions{
+			Layer:    ui.ToastLayer,
+			Expanded: held || t.Expanded,
+			Position: components.ToastPosition(t.Position),
+			Limit:    t.Limit,
+		})
+		if deadline, ok := queue.NextDeadline(); ok {
+			canvas.RequestFrameIn(max(deadline.Sub(now), time.Millisecond))
+		}
+	})
+}
+
+func toastKindComponent(kind ui.ToastKind) components.ToastType {
+	switch kind {
+	case ui.ToastSuccess:
+		return components.ToastSuccess
+	case ui.ToastInfo:
+		return components.ToastInfo
+	case ui.ToastWarning:
+		return components.ToastWarning
+	case ui.ToastError:
+		return components.ToastError
+	case ui.ToastLoading:
+		return components.ToastLoading
+	default:
+		return components.ToastDefault
+	}
 }
 
 var themeSunIcon = gfx.Icon{

@@ -62,6 +62,25 @@ if [ -z "$version" ]; then
 	exit 1
 fi
 
+release_tag=${APP_TAG:-}
+if [ -z "$release_tag" ] && [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
+	release_tag=$GITHUB_REF_NAME
+fi
+if [ -z "$release_tag" ]; then
+	release_tag=$(git describe --tags --abbrev=0 2>/dev/null || true)
+fi
+if [ -z "$release_tag" ]; then
+	release_tag=$(git tag --sort=-v:refname 2>/dev/null | head -n 1 || true)
+fi
+if [ -z "$release_tag" ]; then
+	release_tag="v${version}"
+fi
+release_tag=$(printf '%s' "$release_tag" | tr -d '[:space:]')
+case "$release_tag" in
+v*|V*) release_tag="v${release_tag#?}" ;;
+*) release_tag="v${release_tag}" ;;
+esac
+
 out=${out:-"$here/build/release-$version"}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
@@ -70,7 +89,7 @@ work=$(mktemp -d)
 cleanup() { rm -rf "$work"; }
 trap cleanup EXIT
 
-echo "== Building Micros Scan v$version (platforms: $platforms, arches: $arches)"
+echo "== Building Micros Scan ${release_tag} (platforms: $platforms, arches: $arches)"
 go build -o "$work/viva-cli" github.com/vivaui/viva/cmd/viva
 
 build_program() {
@@ -82,9 +101,9 @@ build_program() {
 
 	local cgo_env="$here/build/native-cache/${target}-${arch}/cgo.env"
 	local tags=""
-	local ldflags="-s -w"
+	local ldflags="-s -w -X micros-scan/internal/version.Tag=${release_tag}"
 	if [ "$target" = "windows" ]; then
-		ldflags="-s -w -H=windowsgui"
+		ldflags="${ldflags} -H=windowsgui"
 	fi
 
 	(

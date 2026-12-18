@@ -138,10 +138,14 @@ func (m *Model) renderDashboard() {
 					settingPathOptions{
 						ButtonText: "打开监听目录",
 						EmptyText:  "未配置",
+						AllowCopy:  true,
 						OnPick: func() {
 							if err := m.deps.Platform.OpenFolder(m.deps.Config.Listen.ReadPath); err != nil {
 								m.setBanner("打开监听目录失败: "+err.Error(), true)
 							}
+						},
+						OnCopy: func(path string) {
+							m.copyPathToClipboard(path, "监听目录")
 						},
 					},
 				)
@@ -156,10 +160,14 @@ func (m *Model) renderDashboard() {
 					settingPathOptions{
 						ButtonText: "打开备份目录",
 						EmptyText:  "未配置（处理后直接删除）",
+						AllowCopy:  true,
 						OnPick: func() {
 							if err := m.deps.Platform.OpenFolder(m.deps.Config.Listen.BackPath); err != nil {
 								m.setBanner("打开备份目录失败: "+err.Error(), true)
 							}
+						},
+						OnCopy: func(path string) {
+							m.copyPathToClipboard(path, "备份目录")
 						},
 					},
 				)

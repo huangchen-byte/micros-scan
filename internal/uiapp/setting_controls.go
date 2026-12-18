@@ -3,6 +3,7 @@ package uiapp
 import (
 	"strings"
 
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/inputnumber"
@@ -85,15 +86,43 @@ var settingChevronUpIcon = gfx.Icon{
 	},
 }
 
+// settingCopyIcon is a 24x24 copy vector glyph (24x24 Lucide style).
+var settingCopyIcon = gfx.Icon{
+	ViewBox: 24,
+	Stroke:  2,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(10, 8),
+		gfx.LineTo(20, 8),
+		gfx.QuadTo(22, 8, 22, 10),
+		gfx.LineTo(22, 20),
+		gfx.QuadTo(22, 22, 20, 22),
+		gfx.LineTo(10, 22),
+		gfx.QuadTo(8, 22, 8, 20),
+		gfx.LineTo(8, 10),
+		gfx.QuadTo(8, 8, 10, 8),
+		gfx.ClosePath(),
+		gfx.MoveTo(4, 16),
+		gfx.QuadTo(2, 16, 2, 14),
+		gfx.LineTo(2, 4),
+		gfx.QuadTo(2, 2, 4, 2),
+		gfx.LineTo(14, 2),
+		gfx.QuadTo(16, 2, 16, 4),
+	},
+}
+
 // settingPathOptions configures a read-only path display + picker button row.
 type settingPathOptions struct {
 	ButtonText     string
 	EmptyText      string
 	Disabled       bool
 	AllowClear     bool
+	AllowCopy      bool
 	HighlightEmpty bool
 	OnPick         func()
 	OnClear        func()
+	OnCopy         func(path string)
 	ClearButton    string
 }
 
@@ -319,8 +348,8 @@ func settingPathRow(meta settingRowMeta, value string, opts settingPathOptions) 
 	}
 
 	settingRow(meta, func() {
+		theme := ui.PageTheme()
 		if opts.HighlightEmpty && isEmpty {
-			theme := ui.PageTheme()
 			ui.Row().
 				PadX(10).
 				PadY(6).
@@ -334,6 +363,37 @@ func settingPathRow(meta settingRowMeta, value string, opts settingPathOptions) 
 						MaxWidth(480).
 						TextEnd()
 				})
+		} else if opts.AllowCopy && !isEmpty {
+			hoverBg := theme.Foreground
+			hoverBg.Alpha = 0.08
+			pressedBg := theme.Foreground
+			pressedBg.Alpha = 0.14
+			copyLabel := "复制" + meta.Title
+			ui.Row().Items(ui.Center).Gap(4).Children(func() {
+				ui.Wrap(display).
+					FontSize(settingDescFontSize + 1).
+					Muted().
+					MaxWidth(480).
+					TextEnd()
+				if ui.ButtonBase(copyLabel).
+					Width(26).
+					Height(26).
+					Radius(theme.Metrics.RadiusControl).
+					Items(ui.Center).
+					Justify(ui.Center).
+					Shrink(0).
+					Hover(ui.Look{}.Background(hoverBg)).
+					Pressed(ui.Look{}.Background(pressedBg)).
+					Tooltip(copyLabel).
+					TooltipOn(ui.TooltipBottom).
+					Children(func() {
+						ui.Icon(settingCopyIcon).Size(14, 14).Color(theme.MutedForeground)
+					}).Clicked() {
+					if opts.OnCopy != nil {
+						opts.OnCopy(display)
+					}
+				}
+			})
 		} else {
 			ui.Wrap(display).
 				FontSize(settingDescFontSize + 1).
@@ -397,11 +457,27 @@ func settingSelectRow[T comparable](meta settingRowMeta, value *T, options []T, 
 	return changed
 }
 
+// microsSwitchRecipe adjusts Viva's default switch thumb color in dark mode
+// so the thumb contrasts against the near-white DarkTheme.Primary track.
+func microsSwitchRecipe(theme gfx.Theme, state gfx.State, progress float32) ui.SwitchLook {
+	look := components.SwitchRecipe(theme, state, progress)
+	if theme.Background.Red < 0.5 {
+		thumbOff := theme.Foreground
+		thumbOn := theme.PrimaryForeground
+		if state.Disabled {
+			thumbOff = theme.MutedForeground
+			thumbOn = theme.Background
+		}
+		look.Thumb = thumbOff.Mix(thumbOn, progress)
+	}
+	return look
+}
+
 // settingSwitchRow renders a right-aligned Viva Switch with an accessible label.
 func settingSwitchRow(meta settingRowMeta, value *bool) bool {
 	changed := false
 	settingRow(meta, func() {
-		if ui.Switch(value, "").Label(meta.Title).Changed() {
+		if ui.Switch(value, "").Label(meta.Title).SwitchRecipe(microsSwitchRecipe).Changed() {
 			changed = true
 		}
 	})

@@ -51,6 +51,8 @@ jobs:
           - { name: Windows arm64, os: windows-latest, target: windows, arch: arm64 }
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-go@v5
         with:

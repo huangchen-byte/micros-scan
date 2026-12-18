@@ -230,7 +230,7 @@ func runDesktop(rt *runtimeStack, autoStartLaunch bool, customConfigPath string)
 				rt.shutdown()
 				allow()
 			},
-		}, ui.PageConfig{View: model.Page, Theme: model.Theme()})
+		}, ui.PageConfig{View: model.Page, Theme: model.Theme(), Styles: model.Styles()})
 		if openErr != nil {
 			return openErr
 		}

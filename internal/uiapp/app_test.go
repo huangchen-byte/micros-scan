@@ -21,6 +21,7 @@ import (
 	"github.com/makiuchi-d/gozxing"
 	"github.com/makiuchi-d/gozxing/oned"
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
 
@@ -30,6 +31,7 @@ import (
 	"micros-scan/internal/recognizer/barcode"
 	"micros-scan/internal/service"
 	"micros-scan/internal/uploader"
+	"micros-scan/internal/version"
 )
 
 type fakeMonitor struct {
@@ -122,6 +124,8 @@ type fakePlatform struct {
 	onPickDir    func()
 	pickedFile   string
 	openedPaths  []string
+	copiedTexts  []string
+	copyErr      error
 }
 
 func (p *fakePlatform) PickDirectory(string, string) (string, error) {
@@ -140,10 +144,17 @@ func (p *fakePlatform) OpenFolder(path string) error {
 	p.openedPaths = append(p.openedPaths, path)
 	return nil
 }
+func (p *fakePlatform) CopyText(text string) error {
+	if p.copyErr != nil {
+		return p.copyErr
+	}
+	p.copiedTexts = append(p.copiedTexts, text)
+	return nil
+}
 
 func openHeadless(t *testing.T, m *Model) *app.Driver {
 	t.Helper()
-	page := ui.NewPage(ui.PageConfig{View: m.Page, Theme: m.Theme()})
+	page := ui.NewPage(ui.PageConfig{View: m.Page, Theme: m.Theme(), Styles: m.Styles()})
 	driver, err := app.NewDriver(desktop.Configure(page, app.Config{Width: 1040, Height: 700}), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -773,6 +784,28 @@ func TestCustomTitlebarLayoutAndWindowControls(t *testing.T) {
 	if !hasText(driver, "Micros Scan") {
 		t.Fatal("expected app title rendered in custom titlebar")
 	}
+	wantTag := version.Display()
+	if !hasText(driver, wantTag) {
+		t.Fatalf("expected version tag %q rendered in custom titlebar", wantTag)
+	}
+	var titleBounds, tagBounds gfx.Rect
+	var sawTitle, sawTag bool
+	for _, lbl := range snap.Labels {
+		if strings.Contains(lbl.Value, "Micros Scan") && lbl.Bounds.Y < TitlebarHeight {
+			titleBounds = lbl.Bounds
+			sawTitle = true
+		}
+		if strings.Contains(lbl.Value, wantTag) && lbl.Bounds.Y < TitlebarHeight {
+			tagBounds = lbl.Bounds
+			sawTag = true
+		}
+	}
+	if !sawTitle || !sawTag {
+		t.Fatalf("expected both title (%v) and version tag (%v) within titlebar", sawTitle, sawTag)
+	}
+	if tagBounds.X < titleBounds.X+titleBounds.Width {
+		t.Fatalf("expected version tag (x=%.1f) to sit right of Micros Scan (right=%.1f)", tagBounds.X, titleBounds.X+titleBounds.Width)
+	}
 	if !hasLabel(driver, "监控已停止") {
 		t.Fatal("expected header status badge rendered in custom titlebar")
 	}
@@ -802,6 +835,35 @@ func TestCustomTitlebarLayoutAndWindowControls(t *testing.T) {
 				t.Fatalf("expected header badge %q clear of window controls (badge right=%v, controls left=%v)", label.Value, label.Bounds.X+label.Bounds.Width, minControlX)
 			}
 		}
+	}
+}
+
+func TestCustomTitlebarDisplaysInjectedAppVersion(t *testing.T) {
+	m := NewModel(Deps{
+		Config:     config.Default(),
+		Manager:    &fakeMonitor{},
+		AppVersion: "v2.3.4",
+	})
+	driver := openHeadless(t, m)
+
+	snap := driver.Snapshot()
+	var titleBounds, tagBounds gfx.Rect
+	var sawTitle, sawTag bool
+	for _, lbl := range snap.Labels {
+		if strings.Contains(lbl.Value, "Micros Scan") && lbl.Bounds.Y < TitlebarHeight {
+			titleBounds = lbl.Bounds
+			sawTitle = true
+		}
+		if strings.Contains(lbl.Value, "v2.3.4") && lbl.Bounds.Y < TitlebarHeight {
+			tagBounds = lbl.Bounds
+			sawTag = true
+		}
+	}
+	if !sawTitle || !sawTag {
+		t.Fatalf("expected Micros Scan (%v) and injected tag v2.3.4 (%v) in titlebar", sawTitle, sawTag)
+	}
+	if tagBounds.X < titleBounds.X+titleBounds.Width {
+		t.Fatalf("expected injected tag (x=%.1f) right of Micros Scan (right=%.1f)", tagBounds.X, titleBounds.X+titleBounds.Width)
 	}
 }
 
@@ -1319,5 +1381,180 @@ func TestDashboardStatCardsClickOpensFolders(t *testing.T) {
 		if info, err := os.Stat(sub); err != nil || !info.IsDir() {
 			t.Fatalf("expected directory %q to exist after clicking stat card: %v", sub, err)
 		}
+	}
+}
+
+func findHitBounds(driver *app.Driver, label string) (gfx.Rect, bool) {
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.Label == label {
+			return hit.Bounds, true
+		}
+	}
+	return gfx.Rect{}, false
+}
+
+func findToastLabelBounds(driver *app.Driver, text string) (gfx.Rect, bool) {
+	for _, lbl := range driver.Snapshot().Labels {
+		if lbl.Layer == ui.ToastLayer && strings.Contains(lbl.Value, text) {
+			return lbl.Bounds, true
+		}
+	}
+	return gfx.Rect{}, false
+}
+
+func TestDashboardCopyDirectoryPathsAndToast(t *testing.T) {
+	watchDir := filepath.Join(t.TempDir(), "scanImg")
+	backDir := filepath.Join(t.TempDir(), "backImg")
+
+	cfg := config.Default()
+	cfg.Listen.ReadPath = watchDir
+	cfg.Listen.BackPath = backDir
+
+	plat := &fakePlatform{}
+	m := NewModel(Deps{
+		Config:   cfg,
+		Manager:  &fakeMonitor{},
+		Platform: plat,
+	})
+	driver := openHeadless(t, m)
+
+	copyReadBounds, ok := findHitBounds(driver, "复制监听目录")
+	if !ok {
+		t.Fatal("expected 复制监听目录 icon button on dashboard")
+	}
+	openReadBounds, ok := findHitBounds(driver, "打开监听目录")
+	if !ok {
+		t.Fatal("expected 打开监听目录 button on dashboard")
+	}
+	if copyReadBounds.X >= openReadBounds.X {
+		t.Fatalf("expected 复制监听目录 (x=%.1f) to sit left of 打开监听目录 (x=%.1f)", copyReadBounds.X, openReadBounds.X)
+	}
+
+	copyBackBounds, ok := findHitBounds(driver, "复制备份目录")
+	if !ok {
+		t.Fatal("expected 复制备份目录 icon button on dashboard")
+	}
+	openBackBounds, ok := findHitBounds(driver, "打开备份目录")
+	if !ok {
+		t.Fatal("expected 打开备份目录 button on dashboard")
+	}
+	if copyBackBounds.X >= openBackBounds.X {
+		t.Fatalf("expected 复制备份目录 (x=%.1f) to sit left of 打开备份目录 (x=%.1f)", copyBackBounds.X, openBackBounds.X)
+	}
+
+	clickExactControl(t, driver, "复制监听目录")
+	if len(plat.copiedTexts) != 1 || plat.copiedTexts[0] != watchDir {
+		t.Fatalf("expected copiedTexts=[%q], got %v", watchDir, plat.copiedTexts)
+	}
+	toastBounds, ok := findToastLabelBounds(driver, "复制成功")
+	if !ok {
+		t.Fatal("expected 复制成功 toast on ToastLayer after clicking 复制监听目录")
+	}
+	if toastBounds.Y < TitlebarHeight {
+		t.Fatalf("expected top-right toast below titlebar (Y >= %.1f), got Y=%.1f", TitlebarHeight, toastBounds.Y)
+	}
+	if toastBounds.X <= 520 {
+		t.Fatalf("expected top-right toast on right side (X > 520), got X=%.1f", toastBounds.X)
+	}
+
+	if err := driver.Advance(2500 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Advance(500 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if m.toaster.Len() != 0 {
+		t.Fatalf("expected toast to expire after timeout, still have %d", m.toaster.Len())
+	}
+	if _, stillUp := findToastLabelBounds(driver, "复制成功"); stillUp {
+		t.Fatal("expected 复制成功 toast label removed after expiry")
+	}
+
+	clickExactControl(t, driver, "复制备份目录")
+	if len(plat.copiedTexts) != 2 || plat.copiedTexts[1] != backDir {
+		t.Fatalf("expected copiedTexts[1]=%q, got %v", backDir, plat.copiedTexts)
+	}
+	if _, ok := findToastLabelBounds(driver, "复制成功"); !ok {
+		t.Fatal("expected 复制成功 toast after clicking 复制备份目录")
+	}
+
+	// Empty backup path should omit 复制备份目录 while keeping 复制监听目录.
+	cfgEmpty := config.Default()
+	cfgEmpty.Listen.ReadPath = watchDir
+	cfgEmpty.Listen.BackPath = ""
+	mEmpty := NewModel(Deps{
+		Config:   cfgEmpty,
+		Manager:  &fakeMonitor{},
+		Platform: &fakePlatform{},
+	})
+	driverEmpty := openHeadless(t, mEmpty)
+	if _, ok := findHitBounds(driverEmpty, "复制监听目录"); !ok {
+		t.Fatal("expected 复制监听目录 when ReadPath is non-empty")
+	}
+	if _, ok := findHitBounds(driverEmpty, "复制备份目录"); ok {
+		t.Fatal("expected 复制备份目录 to be hidden when BackPath is empty")
+	}
+}
+
+func TestDarkModeSwitchThumbContrastsWithTrack(t *testing.T) {
+	dark := gfx.DarkTheme()
+	for _, tc := range []struct {
+		name     string
+		state    gfx.State
+		progress float32
+	}{
+		{name: "off", state: gfx.State{}, progress: 0},
+		{name: "on", state: gfx.State{}, progress: 1},
+		{name: "disabled-off", state: gfx.State{Disabled: true}, progress: 0},
+		{name: "disabled-on", state: gfx.State{Disabled: true}, progress: 1},
+	} {
+		look := microsSwitchRecipe(dark, tc.state, tc.progress)
+		if look.Thumb == look.Track {
+			t.Fatalf("%s: expected thumb color (%+v) to contrast with track color (%+v)", tc.name, look.Thumb, look.Track)
+		}
+	}
+	onLook := microsSwitchRecipe(dark, gfx.State{}, 1)
+	if onLook.Track != dark.Primary || onLook.Thumb != dark.PrimaryForeground {
+		t.Fatalf("expected enabled-on dark switch track=%+v thumb=%+v, got track=%+v thumb=%+v",
+			dark.Primary, dark.PrimaryForeground, onLook.Track, onLook.Thumb)
+	}
+
+	cfg := config.Default()
+	cfg.App.DarkMode = true
+	cfg.Listen.ScanExistingOnStart = true
+	m := NewModel(Deps{
+		Config:  cfg,
+		Manager: &fakeMonitor{},
+	})
+	driver := openHeadless(t, m)
+
+	clickControl(t, driver, "配置管理")
+	clickControl(t, driver, "搜索配置项")
+	if err := driver.Type("扫描存量"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	swBounds, ok := findHitBounds(driver, "启动监控时扫描存量图片")
+	if !ok {
+		t.Fatal("expected 启动监控时扫描存量图片 switch on settings page")
+	}
+	var sawTrack, sawThumb bool
+	for _, prim := range driver.Snapshot().Primitives {
+		r := prim.Bounds
+		if r.X+r.Width < swBounds.X || r.X > swBounds.X+swBounds.Width ||
+			r.Y+r.Height < swBounds.Y || r.Y > swBounds.Y+swBounds.Height {
+			continue
+		}
+		if prim.Color == dark.Primary {
+			sawTrack = true
+		}
+		if prim.Color == dark.PrimaryForeground {
+			sawThumb = true
+		}
+	}
+	if !sawTrack || !sawThumb {
+		t.Fatalf("expected dark-mode ON switch to paint both Primary track (%v) and PrimaryForeground thumb (%v)", sawTrack, sawThumb)
 	}
 }

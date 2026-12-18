@@ -16,6 +16,7 @@ type PlatformOps interface {
 	PickDirectory(title, initial string) (string, error)
 	PickImageFile(title string) (string, error)
 	OpenFolder(path string) error
+	CopyText(text string) error
 }
 
 // NativePlatformOps implements PlatformOps via Viva's native OS integrations.
@@ -64,4 +65,11 @@ func (NativePlatformOps) OpenFolder(path string) error {
 	default:
 		return app.OpenPath(p)
 	}
+}
+
+func (NativePlatformOps) CopyText(text string) error {
+	if text == "" {
+		return fmt.Errorf("复制内容为空")
+	}
+	return app.SetClipboardText(text)
 }
