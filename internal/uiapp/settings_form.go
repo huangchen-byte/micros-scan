@@ -7,6 +7,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vivaui/viva/app"
@@ -26,10 +27,44 @@ const (
 	settingsCatDesktop
 )
 
+type uploadTestState struct {
+	mu      sync.Mutex
+	seq     uint64
+	busy    bool
+	hasRes  bool
+	ok      bool
+	message string
+}
+
+type intControlSpec struct {
+	label          string
+	min, max, step float64
+}
+
+var (
+	specPollIntervalMS     = intControlSpec{label: "轮询间隔", min: 100, max: 600000, step: 500}
+	specUploadRetryCount   = intControlSpec{label: "上传重试次数", min: 0, max: 20, step: 1}
+	specConnectTimeoutMS   = intControlSpec{label: "连接超时", min: 100, max: 60000, step: 500}
+	specReadTimeoutMS      = intControlSpec{label: "读取超时", min: 500, max: 120000, step: 500}
+	specStableCheckDelayMS = intControlSpec{label: "稳定检测间隔", min: 0, max: 10000, step: 100}
+	specStableCheckRetries = intControlSpec{label: "稳定检测次数", min: 0, max: 100, step: 1}
+	specConcurrency        = intControlSpec{label: "并发 Worker 数", min: 1, max: 64, step: 1}
+	specQueueSize          = intControlSpec{label: "队列容量", min: 10, max: 10000, step: 50}
+	specShutdownWaitSec    = intControlSpec{label: "停机等待", min: 0, max: 300, step: 5}
+	specHTTPPort           = intControlSpec{label: "监听端口", min: 1, max: 65535, step: 1}
+	specHTTPMaxFileMB      = intControlSpec{label: "单图上限", min: 1, max: 200, step: 1}
+	specLogMaxSizeMB       = intControlSpec{label: "单文件上限", min: 1, max: 2048, step: 10}
+	specLogMaxAgeDays      = intControlSpec{label: "日志保留天数", min: 0, max: 3650, step: 5}
+)
+
 type settingsForm struct {
 	activeCategory     settingsCategory
 	searchQuery        string
 	advancedListenOpen bool
+
+	allowedExtModalOpen bool
+	allowedExtDraft     string
+	uploadTest          uploadTestState
 
 	uploadHost          string
 	uploadPort          string
@@ -98,19 +133,26 @@ func (f *settingsForm) initControls() {
 	if f.numPollIntervalMS != nil {
 		return
 	}
-	f.numPollIntervalMS = newIntStepper("轮询间隔", 100, 600000, 500)
-	f.numUploadRetryCount = newIntStepper("上传重试次数", 0, 20, 1)
-	f.numConnectTimeoutMS = newIntStepper("连接超时", 100, 60000, 500)
-	f.numReadTimeoutMS = newIntStepper("读取超时", 500, 120000, 500)
-	f.numStableCheckDelayMS = newIntStepper("稳定检测间隔", 0, 10000, 100)
-	f.numStableCheckRetries = newIntStepper("稳定检测次数", 0, 100, 1)
-	f.numConcurrency = newIntStepper("并发 Worker 数", 1, 64, 1)
-	f.numQueueSize = newIntStepper("队列容量", 10, 10000, 50)
-	f.numShutdownWaitSec = newIntStepper("停机等待", 0, 300, 5)
-	f.numHTTPPort = newIntStepper("监听端口", 1, 65535, 1)
-	f.numHTTPMaxFileMB = newIntStepper("单图上限", 1, 200, 1)
-	f.numLogMaxSizeMB = newIntStepper("单文件上限", 1, 2048, 10)
-	f.numLogMaxAgeDays = newIntStepper("日志保留天数", 0, 3650, 5)
+	for _, b := range []struct {
+		dst  **inputnumber.InputNumber
+		spec intControlSpec
+	}{
+		{&f.numPollIntervalMS, specPollIntervalMS},
+		{&f.numUploadRetryCount, specUploadRetryCount},
+		{&f.numConnectTimeoutMS, specConnectTimeoutMS},
+		{&f.numReadTimeoutMS, specReadTimeoutMS},
+		{&f.numStableCheckDelayMS, specStableCheckDelayMS},
+		{&f.numStableCheckRetries, specStableCheckRetries},
+		{&f.numConcurrency, specConcurrency},
+		{&f.numQueueSize, specQueueSize},
+		{&f.numShutdownWaitSec, specShutdownWaitSec},
+		{&f.numHTTPPort, specHTTPPort},
+		{&f.numHTTPMaxFileMB, specHTTPMaxFileMB},
+		{&f.numLogMaxSizeMB, specLogMaxSizeMB},
+		{&f.numLogMaxAgeDays, specLogMaxAgeDays},
+	} {
+		*b.dst = newIntStepper(b.spec.label, b.spec.min, b.spec.max, b.spec.step)
+	}
 }
 
 func (f *settingsForm) loadFromConfig(c *config.Config) {
@@ -247,56 +289,56 @@ func (f *settingsForm) buildCurrentUploadURL() (string, error) {
 }
 
 func (m *Model) resetUploadTestState() {
-	m.uploadTest.mu.Lock()
-	m.uploadTest.seq++
-	m.uploadTest.busy = false
-	m.uploadTest.hasRes = false
-	m.uploadTest.ok = false
-	m.uploadTest.message = ""
-	m.uploadTest.mu.Unlock()
+	m.settings.uploadTest.mu.Lock()
+	m.settings.uploadTest.seq++
+	m.settings.uploadTest.busy = false
+	m.settings.uploadTest.hasRes = false
+	m.settings.uploadTest.ok = false
+	m.settings.uploadTest.message = ""
+	m.settings.uploadTest.mu.Unlock()
 }
 
 func (m *Model) snapshotUploadTestState() (busy, hasRes, ok bool, message string) {
-	m.uploadTest.mu.Lock()
-	defer m.uploadTest.mu.Unlock()
-	return m.uploadTest.busy, m.uploadTest.hasRes, m.uploadTest.ok, m.uploadTest.message
+	m.settings.uploadTest.mu.Lock()
+	defer m.settings.uploadTest.mu.Unlock()
+	return m.settings.uploadTest.busy, m.settings.uploadTest.hasRes, m.settings.uploadTest.ok, m.settings.uploadTest.message
 }
 
 func (m *Model) triggerUploadURLTest() {
 	targetURL, err := m.settings.buildCurrentUploadURL()
 	if err != nil {
-		m.uploadTest.mu.Lock()
-		m.uploadTest.seq++
-		m.uploadTest.busy = false
-		m.uploadTest.hasRes = true
-		m.uploadTest.ok = false
-		m.uploadTest.message = err.Error()
-		m.uploadTest.mu.Unlock()
+		m.settings.uploadTest.mu.Lock()
+		m.settings.uploadTest.seq++
+		m.settings.uploadTest.busy = false
+		m.settings.uploadTest.hasRes = true
+		m.settings.uploadTest.ok = false
+		m.settings.uploadTest.message = err.Error()
+		m.settings.uploadTest.mu.Unlock()
 		return
 	}
 	if strings.TrimSpace(targetURL) == "" {
-		m.uploadTest.mu.Lock()
-		m.uploadTest.seq++
-		m.uploadTest.busy = false
-		m.uploadTest.hasRes = true
-		m.uploadTest.ok = false
-		m.uploadTest.message = "请先填写远程上传 IP / 主机"
-		m.uploadTest.mu.Unlock()
+		m.settings.uploadTest.mu.Lock()
+		m.settings.uploadTest.seq++
+		m.settings.uploadTest.busy = false
+		m.settings.uploadTest.hasRes = true
+		m.settings.uploadTest.ok = false
+		m.settings.uploadTest.message = "请先填写远程上传 IP / 主机"
+		m.settings.uploadTest.mu.Unlock()
 		return
 	}
 
-	m.uploadTest.mu.Lock()
-	if m.uploadTest.busy {
-		m.uploadTest.mu.Unlock()
+	m.settings.uploadTest.mu.Lock()
+	if m.settings.uploadTest.busy {
+		m.settings.uploadTest.mu.Unlock()
 		return
 	}
-	m.uploadTest.seq++
-	seq := m.uploadTest.seq
-	m.uploadTest.busy = true
-	m.uploadTest.hasRes = true
-	m.uploadTest.ok = false
-	m.uploadTest.message = "正在测试连接..."
-	m.uploadTest.mu.Unlock()
+	m.settings.uploadTest.seq++
+	seq := m.settings.uploadTest.seq
+	m.settings.uploadTest.busy = true
+	m.settings.uploadTest.hasRes = true
+	m.settings.uploadTest.ok = false
+	m.settings.uploadTest.message = "正在测试连接..."
+	m.settings.uploadTest.mu.Unlock()
 
 	connTimeout := time.Duration(int(math.Round(m.settings.connectTimeoutMS))) * time.Millisecond
 	readTimeout := time.Duration(int(math.Round(m.settings.readTimeoutMS))) * time.Millisecond
@@ -315,19 +357,19 @@ func (m *Model) triggerUploadURLTest() {
 
 		res, testErr := tester(ctx, targetURL, connTimeout, readTimeout)
 
-		m.uploadTest.mu.Lock()
-		if m.uploadTest.seq == seq {
-			m.uploadTest.busy = false
-			m.uploadTest.hasRes = true
+		m.settings.uploadTest.mu.Lock()
+		if m.settings.uploadTest.seq == seq {
+			m.settings.uploadTest.busy = false
+			m.settings.uploadTest.hasRes = true
 			if testErr != nil {
-				m.uploadTest.ok = false
-				m.uploadTest.message = testErr.Error()
+				m.settings.uploadTest.ok = false
+				m.settings.uploadTest.message = testErr.Error()
 			} else {
-				m.uploadTest.ok = true
-				m.uploadTest.message = res.Message
+				m.settings.uploadTest.ok = true
+				m.settings.uploadTest.message = res.Message
 			}
 		}
-		m.uploadTest.mu.Unlock()
+		m.settings.uploadTest.mu.Unlock()
 
 		if invalidate != nil {
 			invalidate()

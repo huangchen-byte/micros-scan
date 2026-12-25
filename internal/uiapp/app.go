@@ -72,15 +72,6 @@ type Deps struct {
 	AppVersion    string
 }
 
-type uploadTestState struct {
-	mu      sync.Mutex
-	seq     uint64
-	busy    bool
-	hasRes  bool
-	ok      bool
-	message string
-}
-
 type dirCountState struct {
 	mu          sync.Mutex
 	busy        bool
@@ -106,11 +97,7 @@ type Model struct {
 	monitorWarnMessage string
 	monitorStopping    atomic.Bool
 
-	allowedExtModalOpen bool
-	allowedExtDraft     string
-
-	uploadTest uploadTestState
-	dirCount   dirCountState
+	dirCount dirCountState
 
 	recordStatusFilter string
 	recordsPager       pagination.State
@@ -489,18 +476,18 @@ func (m *Model) Page() {
 		}
 	})
 
-	ui.Modal(&m.allowedExtModalOpen, "修改允许扩展名", ui.ModalSpec{Width: 460}, func() {
+	ui.Modal(&m.settings.allowedExtModalOpen, "修改允许扩展名", ui.ModalSpec{Width: 460}, func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
 			ui.Wrap("请找系统管理员确认是否已新增支持对应格式，避免上传失败").FontSize(13)
-			ui.TextField(&m.allowedExtDraft, "允许扩展名输入框", ".jpg, .png").FillWidth()
+			ui.TextField(&m.settings.allowedExtDraft, "允许扩展名输入框", ".jpg, .png").FillWidth()
 		})
 	}, func() {
 		if ui.Button("暂不修改").Outline().Clicked() {
-			m.allowedExtModalOpen = false
+			m.settings.allowedExtModalOpen = false
 		}
 		if ui.Button("确认修改").Primary().Clicked() {
-			m.settings.allowedExtensions = m.allowedExtDraft
-			m.allowedExtModalOpen = false
+			m.settings.allowedExtensions = m.settings.allowedExtDraft
+			m.settings.allowedExtModalOpen = false
 			m.saveSettings(false)
 		}
 	})

@@ -1261,7 +1261,7 @@ func TestSettingsAllowedExtensionsConfirmModal(t *testing.T) {
 	clickControl(t, driver, "配置管理")
 	clickControl(t, driver, "高级参数：轮询、超时与文件稳定检测")
 	clickExactControl(t, driver, "修改")
-	if !m.allowedExtModalOpen || !hasText(driver, "请找系统管理员确认是否已新增支持对应格式，避免上传失败") {
+	if !m.settings.allowedExtModalOpen || !hasText(driver, "请找系统管理员确认是否已新增支持对应格式，避免上传失败") {
 		t.Fatal("expected allowed extensions confirmation modal with warning text")
 	}
 
@@ -1271,7 +1271,7 @@ func TestSettingsAllowedExtensionsConfirmModal(t *testing.T) {
 		t.Fatal(err)
 	}
 	clickExactControl(t, driver, "暂不修改")
-	if m.allowedExtModalOpen {
+	if m.settings.allowedExtModalOpen {
 		t.Fatal("expected modal closed after clicking 暂不修改")
 	}
 	if m.settings.allowedExtensions != ".jpg" || mon.updatedCfg != nil {
@@ -1285,7 +1285,7 @@ func TestSettingsAllowedExtensionsConfirmModal(t *testing.T) {
 		t.Fatal(err)
 	}
 	clickExactControl(t, driver, "确认修改")
-	if m.allowedExtModalOpen {
+	if m.settings.allowedExtModalOpen {
 		t.Fatal("expected modal closed after clicking 确认修改")
 	}
 	if mon.updatedCfg == nil || len(mon.updatedCfg.Listen.AllowedExtensions) != 2 || mon.updatedCfg.Listen.AllowedExtensions[1] != ".png" {
@@ -1780,5 +1780,51 @@ func TestVersionedDashboardAndLogsCacheSkipsRedundantSnapshots(t *testing.T) {
 	}
 	if !hasText(driver, "新增日志记录") || m.logs.cachedVersion <= v1 {
 		t.Fatal("expected appended log entry rendered and cachedVersion advanced")
+	}
+}
+
+func TestSettingsRegistryCountAndSearchInSync(t *testing.T) {
+	if len(settingsRegistry) != 27 {
+		t.Fatalf("expected 27 registered settings items, got %d", len(settingsRegistry))
+	}
+	for i, item := range settingsRegistry {
+		if strings.TrimSpace(item.keywords) == "" {
+			t.Fatalf("settingsRegistry[%d] has empty keywords", i)
+		}
+		if item.render == nil {
+			t.Fatalf("settingsRegistry[%d] has nil render func", i)
+		}
+	}
+
+	m := NewModel(Deps{
+		Controller: appctrl.New(appctrl.Options{Config: config.Default()}),
+		Manager:    &fakeMonitor{},
+	})
+	changed := false
+
+	advItems := settingsItemsFor(m, settingsCatListen, settingsGroupListenAdvanced, &changed)
+	wantBadge := fmt.Sprintf("%d 项", len(advItems))
+
+	driver := openHeadless(t, m)
+	clickControl(t, driver, "配置管理")
+	if !hasText(driver, wantBadge) {
+		t.Fatalf("expected collapsible badge %q matching settingsItemsFor count %d", wantBadge, len(advItems))
+	}
+
+	// Toggling autoStart dynamically updates both settingsItemsFor and searchSettingsItems.
+	m.settings.autoStart = true
+	if got := len(settingsItemsFor(m, settingsCatDesktop, settingsGroupDesktopBehavior, &changed)); got != 3 {
+		t.Fatalf("expected 3 desktop behavior items with autoStart=true, got %d", got)
+	}
+	if got := len(searchSettingsItems(m, "静默启动", &changed)); got != 1 {
+		t.Fatalf("expected start-minimized item searchable with autoStart=true, got %d", got)
+	}
+
+	m.settings.autoStart = false
+	if got := len(settingsItemsFor(m, settingsCatDesktop, settingsGroupDesktopBehavior, &changed)); got != 2 {
+		t.Fatalf("expected 2 desktop behavior items with autoStart=false, got %d", got)
+	}
+	if got := len(searchSettingsItems(m, "静默启动", &changed)); got != 0 {
+		t.Fatalf("expected start-minimized item hidden from search with autoStart=false, got %d", got)
 	}
 }

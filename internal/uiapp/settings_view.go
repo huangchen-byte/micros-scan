@@ -14,7 +14,6 @@ import (
 func (m *Model) renderSettingsView() {
 	m.settings.initControls()
 	changed := false
-	rows := &settingsRowBinder{m: m, changed: &changed}
 
 	theme := ui.PageTheme()
 	rim := theme.Foreground
@@ -143,13 +142,7 @@ func (m *Model) renderSettingsView() {
 			ui.Scroll().Fill().Children(func() {
 				ui.Column().FillWidth().Gap(settingSectionGap).PadRight(4).Children(func() {
 					if trimmedQuery != "" {
-						searchCatalog := rows.searchCatalog()
-						matched := make([]func(), 0, len(searchCatalog))
-						for _, item := range searchCatalog {
-							if strings.Contains(strings.ToLower(item.keywords), trimmedQuery) {
-								matched = append(matched, item.render)
-							}
-						}
+						matched := searchSettingsItems(m, trimmedQuery, &changed)
 						if len(matched) == 0 {
 							settingSection(
 								"搜索结果 (0 项)",
@@ -175,10 +168,7 @@ func (m *Model) renderSettingsView() {
 						settingSection(
 							"目录监听与远程上传",
 							"配置扫描仪落盘目录、结果归档目录及远程接收接口",
-							rows.rowReadPath,
-							rows.rowBackPath,
-							rows.rowUploadAddr,
-							rows.rowRemoteSavePath,
+							settingsItemsFor(m, settingsCatListen, settingsGroupListenMain, &changed)...,
 						)
 						advSummary := fmt.Sprintf(
 							"轮询 %dms · 重试 %d 次 · 超时 %d/%dms · 稳定 %dms×%d",
@@ -189,35 +179,27 @@ func (m *Model) renderSettingsView() {
 							int(math.Round(m.settings.stableCheckDelayMS)),
 							int(math.Round(m.settings.stableCheckRetries)),
 						)
+						advRows := settingsItemsFor(m, settingsCatListen, settingsGroupListenAdvanced, &changed)
 						settingCollapsibleSection(
 							"高级参数：轮询、超时与文件稳定检测",
-							"8 项",
+							fmt.Sprintf("%d 项", len(advRows)),
 							advSummary,
 							&m.settings.advancedListenOpen,
-							rows.rowPollInterval,
-							rows.rowUploadRetry,
-							rows.rowConnectTimeout,
-							rows.rowReadTimeout,
-							rows.rowStableDelay,
-							rows.rowStableRetries,
-							rows.rowAllowedExt,
-							rows.rowScanExisting,
+							advRows...,
 						)
 
 					case settingsCatWorker:
 						settingSection(
 							"并发处理池",
 							"控制 Worker 并发处理规模与停机排空时长",
-							rows.rowConcurrency,
-							rows.rowQueueSize,
-							rows.rowShutdownWait,
+							settingsItemsFor(m, settingsCatWorker, settingsGroupWorker, &changed)...,
 						)
 
 					case settingsCatHTTP:
 						settingSection(
 							"本地 HTTP 调试服务",
 							"开启后暴露兼容原 ScanController 的本地内存调试接口",
-							rows.rowHTTPEnabled,
+							settingsItemsFor(m, settingsCatHTTP, settingsGroupHTTPToggle, &changed)...,
 						)
 						if m.settings.httpEnabled {
 							host := strings.TrimSpace(m.settings.httpHost)
@@ -232,10 +214,7 @@ func (m *Model) renderSettingsView() {
 							settingSection(
 								"服务监听与限额",
 								endpointPreview,
-								rows.rowHTTPHost,
-								rows.rowHTTPPort,
-								rows.rowHTTPContextPath,
-								rows.rowHTTPMaxFileMB,
+								settingsItemsFor(m, settingsCatHTTP, settingsGroupHTTPDetail, &changed)...,
 							)
 						} else {
 							host := strings.TrimSpace(m.settings.httpHost)
@@ -258,23 +237,15 @@ func (m *Model) renderSettingsView() {
 						}
 
 					case settingsCatDesktop:
-						desktopRows := []func(){rows.rowAutoStart}
-						if m.settings.autoStart {
-							desktopRows = append(desktopRows, rows.rowStartMinimized)
-						}
-						desktopRows = append(desktopRows, rows.rowMinimizeToTray)
 						settingSection(
 							"桌面行为",
 							"控制开机自启、窗口关闭与系统托盘驻留策略",
-							desktopRows...,
+							settingsItemsFor(m, settingsCatDesktop, settingsGroupDesktopBehavior, &changed)...,
 						)
 						settingSection(
 							"日志滚动策略",
 							"控制本地日志文件落盘路径、级别与自动清理周期",
-							rows.rowLogDir,
-							rows.rowLogLevel,
-							rows.rowLogMaxSize,
-							rows.rowLogMaxAge,
+							settingsItemsFor(m, settingsCatDesktop, settingsGroupDesktopLogging, &changed)...,
 						)
 					}
 				})
