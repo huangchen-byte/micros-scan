@@ -1,9 +1,11 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -19,11 +21,20 @@ import (
 	"micros-scan/internal/watcher"
 )
 
+type fileRecognizer interface {
+	Recognize(img image.Image, log *slog.Logger) (*recognizer.RecognizeResult, error)
+}
+
+type fileUploader interface {
+	Upload(ctx context.Context, req uploader.UploadRequest) error
+}
+
 type taskItem struct {
 	path         string
 	originalName string
 	retryID      string
 	isRetry      bool
+	done         func()
 }
 
 // Manager coordinates directory watching, worker pool execution, recognition,
@@ -31,8 +42,8 @@ type taskItem struct {
 type Manager struct {
 	mu       sync.Mutex
 	cfg      *config.Config
-	pipeline *recognizer.Pipeline
-	uploader *uploader.HTTPUploader
+	pipeline fileRecognizer
+	uploader fileUploader
 	store    *RecordStore
 	logger   *slog.Logger
 	onChange func()
@@ -55,9 +66,20 @@ func NewManager(cfg *config.Config, pipeline *recognizer.Pipeline, up *uploader.
 	if up == nil {
 		up = uploader.NewHTTPUploader(logger)
 	}
+	var rec fileRecognizer
+	if pipeline != nil {
+		rec = pipeline
+	}
+	return newManagerWithDeps(cfg, rec, up, logger)
+}
+
+func newManagerWithDeps(cfg *config.Config, rec fileRecognizer, up fileUploader, logger *slog.Logger) *Manager {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Manager{
 		cfg:      cfg.Clone(),
-		pipeline: pipeline,
+		pipeline: rec,
 		uploader: up,
 		store:    NewRecordStore(500),
 		logger:   logger,
@@ -107,6 +129,30 @@ func (m *Manager) Snapshot() ([]TaskRecord, Stats) {
 	return m.store.Snapshot(m.inQueue.Load())
 }
 
+// PendingFileCount returns the number of matching files currently waiting in the active read directory.
+func (m *Manager) PendingFileCount() int64 {
+	m.mu.Lock()
+	dir := m.cfg.Listen.ReadPath
+	exts := append([]string(nil), m.cfg.Listen.AllowedExtensions...)
+	m.mu.Unlock()
+	return watcher.CountMatchingFiles(dir, exts)
+}
+
+// EnsureArchiveDir resolves the archive directory for status and creates it when non-empty.
+func (m *Manager) EnsureArchiveDir(status TaskStatus) (string, error) {
+	m.mu.Lock()
+	backPath := m.cfg.Listen.BackPath
+	m.mu.Unlock()
+	dir := ArchiveDir(backPath, status)
+	if dir == "" {
+		return "", nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
 // Start initializes directories, worker goroutines, and the directory watcher.
 func (m *Manager) Start(parent context.Context) error {
 	m.mu.Lock()
@@ -136,23 +182,23 @@ func (m *Manager) Start(parent context.Context) error {
 	queue := make(chan taskItem, cfg.Worker.QueueSize)
 	wg := &sync.WaitGroup{}
 
-	var w *watcher.Watcher
-	w = watcher.New(watcher.Options{
+	w := watcher.New(watcher.Options{
 		Dir:                 cfg.Listen.ReadPath,
 		PollInterval:        time.Duration(cfg.Listen.PollIntervalMS) * time.Millisecond,
 		ScanExistingOnStart: cfg.Listen.ScanExistingOnStart,
 		AllowedExtensions:   cfg.Listen.AllowedExtensions,
 		Logger:              m.logger,
-		OnFile: func(path string) {
+		OnFile: func(path string, done func()) {
 			select {
 			case <-stopCh:
-				w.MarkDone(path)
+				callDone(done)
 				return
 			default:
 			}
 			item := taskItem{
 				path:         path,
 				originalName: filepath.Base(path),
+				done:         done,
 			}
 			m.inQueue.Add(1)
 			select {
@@ -160,14 +206,14 @@ func (m *Manager) Start(parent context.Context) error {
 				m.notify()
 			case <-stopCh:
 				m.inQueue.Add(-1)
-				w.MarkDone(path)
+				callDone(done)
 			case <-ctx.Done():
 				m.inQueue.Add(-1)
-				w.MarkDone(path)
+				callDone(done)
 			default:
 				// Mirror CALLER_RUNS backpressure when queue is full.
 				m.logger.Warn("扫描队列饱和，在当前调度线程执行", slog.String("file", item.originalName), slog.Int("queue_size", cfg.Worker.QueueSize))
-				m.handleTask(ctx, item, w)
+				m.handleTask(ctx, item)
 			}
 		},
 	})
@@ -182,11 +228,11 @@ func (m *Manager) Start(parent context.Context) error {
 					// Stop requested before this queued task started: keep the original
 					// file untouched in read_path instead of archiving it as error_.
 					m.inQueue.Add(-1)
-					w.MarkDone(item.path)
+					callDone(item.done)
 					continue
 				default:
 				}
-				m.handleTask(ctx, item, w)
+				m.handleTask(ctx, item)
 			}
 		}()
 	}
@@ -333,12 +379,16 @@ func (m *Manager) RetryRecord(id string) error {
 	return nil
 }
 
-func (m *Manager) handleTask(ctx context.Context, item taskItem, w *watcher.Watcher) {
+func callDone(done func()) {
+	if done != nil {
+		done()
+	}
+}
+
+func (m *Manager) handleTask(ctx context.Context, item taskItem) {
 	defer func() {
 		m.inQueue.Add(-1)
-		if w != nil {
-			w.MarkDone(item.path)
-		}
+		callDone(item.done)
 		m.notify()
 	}()
 	m.processItem(ctx, item)
@@ -412,7 +462,7 @@ func (m *Manager) processItem(ctx context.Context, item taskItem) {
 		return
 	}
 
-	img, err := recognizer.DecodeImageFile(item.path)
+	img, err := recognizer.DecodeImage(bytes.NewReader(rawBytes))
 	if err != nil {
 		log.Error("解析图片内容失败", slog.String("file", origName), slog.Any("error", err))
 		rec.ErrorMsg = err.Error()

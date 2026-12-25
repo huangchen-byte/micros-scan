@@ -21,7 +21,7 @@ type Options struct {
 	ScanExistingOnStart bool
 	AllowedExtensions   []string
 	Logger              *slog.Logger
-	OnFile              func(path string)
+	OnFile              func(path string, done func())
 }
 
 // Watcher polls a directory at a fixed interval and notifies OnFile for new image files.
@@ -172,15 +172,20 @@ func (w *Watcher) scanOnce(ctx context.Context) {
 	}
 	w.mu.Unlock()
 
-	for _, p := range toDispatch {
+	for i, p := range toDispatch {
 		if ctx.Err() != nil {
-			w.MarkDone(p)
+			for _, rem := range toDispatch[i:] {
+				w.MarkDone(rem)
+			}
 			return
 		}
+		var once sync.Once
+		path := p
+		done := func() { once.Do(func() { w.MarkDone(path) }) }
 		if w.opts.OnFile != nil {
-			w.opts.OnFile(p)
+			w.opts.OnFile(path, done)
 		} else {
-			w.MarkDone(p)
+			done()
 		}
 	}
 }

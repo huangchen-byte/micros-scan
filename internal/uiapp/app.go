@@ -40,7 +40,10 @@ type MonitorService interface {
 	Start(ctx context.Context) error
 	Stop()
 	UpdateConfig(cfg *config.Config)
+	RecordsVersion() (uint64, service.Stats)
 	Snapshot() ([]service.TaskRecord, service.Stats)
+	PendingFileCount() int64
+	EnsureArchiveDir(status service.TaskStatus) (string, error)
 }
 
 // ConfigController defines the authoritative configuration and commit operations required by the UI.

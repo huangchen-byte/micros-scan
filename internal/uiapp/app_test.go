@@ -33,14 +33,17 @@ import (
 	"micros-scan/internal/service"
 	"micros-scan/internal/uploader"
 	"micros-scan/internal/version"
+	"micros-scan/internal/watcher"
 )
 
 type fakeMonitor struct {
 	mu         sync.Mutex
 	running    bool
+	version    uint64
 	records    []service.TaskRecord
 	stats      service.Stats
 	updatedCfg *config.Config
+	cfg        *config.Config
 	startErr   error
 }
 
@@ -72,12 +75,50 @@ func (f *fakeMonitor) UpdateConfig(cfg *config.Config) {
 	f.mu.Unlock()
 }
 
+func (f *fakeMonitor) RecordsVersion() (uint64, service.Stats) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.version, f.stats
+}
+
 func (f *fakeMonitor) Snapshot() ([]service.TaskRecord, service.Stats) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := make([]service.TaskRecord, len(f.records))
 	copy(out, f.records)
 	return out, f.stats
+}
+
+func (f *fakeMonitor) activeCfg() *config.Config {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.updatedCfg != nil {
+		return f.updatedCfg
+	}
+	return f.cfg
+}
+
+func (f *fakeMonitor) PendingFileCount() int64 {
+	cfg := f.activeCfg()
+	if cfg == nil {
+		return 0
+	}
+	return watcher.CountMatchingFiles(cfg.Listen.ReadPath, cfg.Listen.AllowedExtensions)
+}
+
+func (f *fakeMonitor) EnsureArchiveDir(status service.TaskStatus) (string, error) {
+	cfg := f.activeCfg()
+	if cfg == nil {
+		return "", nil
+	}
+	dir := service.ArchiveDir(cfg.Listen.BackPath, status)
+	if dir == "" {
+		return "", nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	return dir, nil
 }
 
 type fakeHTTP struct {
@@ -1056,7 +1097,7 @@ func TestDashboardRemainingDirCountAndStatTooltips(t *testing.T) {
 	cfg.Listen.AllowedExtensions = []string{".png", ".jpg", ".jpeg"}
 	m := NewModel(Deps{
 		Controller: appctrl.New(appctrl.Options{Config: cfg}),
-		Manager:    &fakeMonitor{},
+		Manager:    &fakeMonitor{cfg: cfg},
 	})
 	driver := openHeadless(t, m)
 
@@ -1347,7 +1388,7 @@ func TestDashboardStatCardsClickOpensFolders(t *testing.T) {
 	plat := &fakePlatform{}
 	m := NewModel(Deps{
 		Controller: appctrl.New(appctrl.Options{Config: cfg}),
-		Manager:    &fakeMonitor{stats: service.Stats{Total: 6, Success: 3, Failed: 2, Error: 1}},
+		Manager:    &fakeMonitor{cfg: cfg, stats: service.Stats{Total: 6, Success: 3, Failed: 2, Error: 1}},
 		Platform:   plat,
 	})
 	driver := openHeadless(t, m)

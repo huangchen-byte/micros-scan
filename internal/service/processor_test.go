@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
 	"image/png"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -362,5 +365,245 @@ func TestManagerStopSkipsQueuedFilesAndReturnsQuickly(t *testing.T) {
 	}
 	if len(remaining) == 0 {
 		t.Fatal("expected unstarted queued files left untouched in watchDir for next monitor start")
+	}
+}
+
+type fakeFileRecognizer struct {
+	fn func(img image.Image, log *slog.Logger) (*recognizer.RecognizeResult, error)
+}
+
+func (f *fakeFileRecognizer) Recognize(img image.Image, log *slog.Logger) (*recognizer.RecognizeResult, error) {
+	if f.fn != nil {
+		return f.fn(img, log)
+	}
+	return &recognizer.RecognizeResult{Code: "FAKE-CODE", Source: "qrcode"}, nil
+}
+
+type fakeFileUploader struct {
+	fn func(ctx context.Context, req uploader.UploadRequest) error
+}
+
+func (f *fakeFileUploader) Upload(ctx context.Context, req uploader.UploadRequest) error {
+	if f.fn != nil {
+		return f.fn(ctx, req)
+	}
+	return nil
+}
+
+func TestManagerQueueSaturationCallerRuns(t *testing.T) {
+	tmp := t.TempDir()
+	watchDir := filepath.Join(tmp, "watch")
+	backDir := filepath.Join(tmp, "back")
+	if err := os.MkdirAll(watchDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	callerRunsDone := make(chan string, 2)
+
+	var calls atomic.Int32
+	rec := &fakeFileRecognizer{
+		fn: func(img image.Image, log *slog.Logger) (*recognizer.RecognizeResult, error) {
+			n := calls.Add(1)
+			if n == 1 {
+				close(firstStarted)
+				<-releaseFirst
+			} else if n == 2 {
+				select {
+				case <-releaseFirst:
+				default:
+					callerRunsDone <- "bypassed-blocked-worker"
+				}
+			}
+			return &recognizer.RecognizeResult{Code: fmt.Sprintf("CODE-%d", n), Source: "barcode"}, nil
+		},
+	}
+
+	cfg := config.Default()
+	cfg.Listen.ReadPath = watchDir
+	cfg.Listen.BackPath = backDir
+	cfg.Listen.UploadURL = "http://127.0.0.1:9099/api"
+	cfg.Listen.PollIntervalMS = 100
+	cfg.Listen.StableCheckDelayMS = 10
+	cfg.Listen.StableCheckRetries = 1
+	cfg.Listen.AllowedExtensions = []string{".png"}
+	cfg.Worker.Concurrency = 1
+	cfg.Worker.QueueSize = 1
+	cfg.Worker.ShutdownWaitSec = 5
+
+	mgr := newManagerWithDeps(cfg, rec, &fakeFileUploader{}, nil)
+	if err := mgr.Start(context.Background()); err != nil {
+		t.Fatalf("Manager.Start failed: %v", err)
+	}
+	defer mgr.Stop()
+
+	// Drop first file so the single worker occupies it and blocks.
+	writeBlankPNG(t, filepath.Join(watchDir, "1.png"))
+	select {
+	case <-firstStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first task to block worker")
+	}
+
+	// Drop second file (fills QueueSize=1 buffer) and third file (triggers CALLER_RUNS).
+	writeBlankPNG(t, filepath.Join(watchDir, "2.png"))
+	waitUntil(t, 2*time.Second, func() bool {
+		_, st := mgr.Snapshot()
+		return st.InQueue >= 2
+	})
+	writeBlankPNG(t, filepath.Join(watchDir, "3.png"))
+
+	select {
+	case <-callerRunsDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected saturated queue to execute task via CALLER_RUNS while worker remained blocked")
+	}
+
+	close(releaseFirst)
+	waitUntil(t, 3*time.Second, func() bool {
+		_, st := mgr.Snapshot()
+		return st.Success == 3 && st.InQueue == 0
+	})
+}
+
+func TestManagerStopExceedingShutdownWaitCancelsContext(t *testing.T) {
+	tmp := t.TempDir()
+	watchDir := filepath.Join(tmp, "watch")
+	backDir := filepath.Join(tmp, "back")
+	if err := os.MkdirAll(watchDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	uploadStarted := make(chan struct{})
+	uploadCtxErr := make(chan error, 1)
+
+	up := &fakeFileUploader{
+		fn: func(ctx context.Context, req uploader.UploadRequest) error {
+			close(uploadStarted)
+			<-ctx.Done()
+			uploadCtxErr <- ctx.Err()
+			return ctx.Err()
+		},
+	}
+
+	cfg := config.Default()
+	cfg.Listen.ReadPath = watchDir
+	cfg.Listen.BackPath = backDir
+	cfg.Listen.UploadURL = "http://127.0.0.1:9099/api"
+	cfg.Listen.PollIntervalMS = 100
+	cfg.Listen.StableCheckDelayMS = 10
+	cfg.Listen.StableCheckRetries = 1
+	cfg.Listen.AllowedExtensions = []string{".png"}
+	cfg.Worker.Concurrency = 1
+	cfg.Worker.QueueSize = 4
+	cfg.Worker.ShutdownWaitSec = 1
+
+	mgr := newManagerWithDeps(cfg, &fakeFileRecognizer{}, up, nil)
+	if err := mgr.Start(context.Background()); err != nil {
+		t.Fatalf("Manager.Start failed: %v", err)
+	}
+
+	writeBlankPNG(t, filepath.Join(watchDir, "slow.png"))
+	select {
+	case <-uploadStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for upload to start")
+	}
+
+	startStop := time.Now()
+	mgr.Stop()
+	elapsed := time.Since(startStop)
+
+	if elapsed > 2500*time.Millisecond {
+		t.Fatalf("expected Stop() to cancel and return promptly after 1s wait, took %v", elapsed)
+	}
+	select {
+	case err := <-uploadCtxErr:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled on upload ctx, got %v", err)
+		}
+	default:
+		t.Fatal("expected uploader to receive context cancellation")
+	}
+	if mgr.Running() {
+		t.Fatal("expected Running() == false after Stop()")
+	}
+	_, st := mgr.Snapshot()
+	if st.InQueue != 0 {
+		t.Fatalf("expected InQueue == 0 after Stop(), got %d", st.InQueue)
+	}
+}
+
+func TestManagerStartFailureRollbackAndRetry(t *testing.T) {
+	tmp := t.TempDir()
+	blockerFile := filepath.Join(tmp, "not-a-dir")
+	if err := os.WriteFile(blockerFile, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.Listen.ReadPath = blockerFile
+	cfg.Listen.BackPath = filepath.Join(tmp, "back")
+	cfg.Listen.UploadURL = "http://127.0.0.1:9099/api"
+	cfg.Listen.AllowedExtensions = []string{".png"}
+
+	mgr := newManagerWithDeps(cfg, &fakeFileRecognizer{}, &fakeFileUploader{}, nil)
+	if err := mgr.Start(context.Background()); err == nil {
+		mgr.Stop()
+		t.Fatal("expected Start() to fail when read_path is an existing regular file")
+	}
+	if mgr.Running() {
+		t.Fatal("expected Running() == false after Start() failure")
+	}
+
+	// Retry with a valid directory must succeed cleanly.
+	cfg.Listen.ReadPath = filepath.Join(tmp, "watch")
+	mgr.UpdateConfig(cfg)
+	if err := mgr.Start(context.Background()); err != nil {
+		t.Fatalf("expected retry Start() to succeed with valid read_path, got %v", err)
+	}
+	defer mgr.Stop()
+	if !mgr.Running() {
+		t.Fatal("expected Running() == true after successful retry Start()")
+	}
+}
+
+func TestRecordStoreCapacityEviction(t *testing.T) {
+	store := NewRecordStore(500)
+	for i := 0; i < 505; i++ {
+		store.Add(TaskRecord{
+			ID:     fmt.Sprintf("rec-%03d", i),
+			Status: StatusSuccess,
+		})
+	}
+
+	recs, st := store.Snapshot(0)
+	if st.Total != 505 {
+		t.Fatalf("expected Stats.Total == 505, got %d", st.Total)
+	}
+	if st.Success != 505 {
+		t.Fatalf("expected Stats.Success == 505, got %d", st.Success)
+	}
+	if len(recs) != 500 {
+		t.Fatalf("expected 500 retained records, got %d", len(recs))
+	}
+	if recs[0].ID != "rec-504" {
+		t.Fatalf("expected newest record rec-504 at index 0, got %s", recs[0].ID)
+	}
+	if recs[499].ID != "rec-005" {
+		t.Fatalf("expected oldest retained record rec-005 at index 499, got %s", recs[499].ID)
+	}
+	for i := 0; i < 5; i++ {
+		id := fmt.Sprintf("rec-%03d", i)
+		if _, ok := store.Get(id); ok {
+			t.Fatalf("expected evicted record %s not found in store", id)
+		}
+	}
+	for i := 5; i < 505; i++ {
+		id := fmt.Sprintf("rec-%03d", i)
+		if _, ok := store.Get(id); !ok {
+			t.Fatalf("expected retained record %s present in store", id)
+		}
 	}
 }

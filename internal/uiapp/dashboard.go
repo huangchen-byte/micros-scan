@@ -2,7 +2,6 @@ package uiapp
 
 import (
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -11,7 +10,6 @@ import (
 	"github.com/vivaui/viva/ui/pagination"
 
 	"micros-scan/internal/service"
-	"micros-scan/internal/watcher"
 )
 
 const defaultListPageSize = 10
@@ -24,10 +22,6 @@ var zhPaginationLabels = pagination.Labels{
 	Total:    "共",
 	GoTo:     "跳至页码",
 	PerPage:  "每页条数",
-}
-
-type versionedRecordMonitor interface {
-	RecordsVersion() (uint64, service.Stats)
 }
 
 type dashboardRecordsCache struct {
@@ -174,18 +168,12 @@ func (m *Model) renderDashboard() {
 	running := false
 	if m.deps.Manager != nil {
 		running = m.deps.Manager.Running()
-		if vm, ok := m.deps.Manager.(versionedRecordMonitor); ok {
-			ver, st := vm.RecordsVersion()
-			stats = st
-			if !m.recordsCache.versioned || m.recordsCache.version != ver || m.recordsCache.filter != m.recordStatusFilter {
-				records, snapStats := m.deps.Manager.Snapshot()
-				stats = snapStats
-				m.updateDashboardRecordsCache(records, ver, true)
-			}
-		} else {
+		ver, st := m.deps.Manager.RecordsVersion()
+		stats = st
+		if !m.recordsCache.versioned || m.recordsCache.version != ver || m.recordsCache.filter != m.recordStatusFilter {
 			records, snapStats := m.deps.Manager.Snapshot()
 			stats = snapStats
-			m.updateDashboardRecordsCache(records, 0, false)
+			m.updateDashboardRecordsCache(records, ver, true)
 		}
 	} else {
 		m.updateDashboardRecordsCache(nil, 0, false)
@@ -263,17 +251,17 @@ func (m *Model) renderDashboard() {
 		ui.Row().FillWidth().Gap(10).Children(func() {
 			renderStatCard("总处理", "本次运行期间已处理完成的图片总数（上传成功 + 上传失败 + 识别异常）。", stats.Total, ui.PageTheme().Foreground, nil)
 			renderStatCard("上传成功", "识别出二维码或条码，且成功上传至远程接口的图片数量。", stats.Success, ui.PageTheme().Success, func() {
-				m.openDashboardDir(cfg.Listen.BackPath, "上传成功目录", true)
+				m.openArchiveDir(service.StatusSuccess, "上传成功目录")
 			})
 			renderStatCard("上传失败", "已识别出编码，但远程接口上传失败的图片数量（原图已归档至备份目录 upload_error 子目录）。", stats.Failed, ui.PageTheme().Danger, func() {
-				m.openDashboardDir(service.ArchiveDir(cfg.Listen.BackPath, service.StatusFailed), "上传失败目录", true)
+				m.openArchiveDir(service.StatusFailed, "上传失败目录")
 			})
 			renderStatCard("识别异常", "图片读取失败、解析异常或未识别到二维码与条码的图片数量。", stats.Error, ui.PageTheme().Danger, func() {
-				m.openDashboardDir(service.ArchiveDir(cfg.Listen.BackPath, service.StatusError), "识别异常目录", true)
+				m.openArchiveDir(service.StatusError, "识别异常目录")
 			})
 			renderStatCard("队列待处理", "已进入内存处理队列、等待或正在被 Worker 识别上传的图片数量。", stats.InQueue, ui.PageTheme().Foreground, nil)
 			renderStatCard("目录剩余", "当前监听目录中剩余的、符合允许扩展名的待处理图片文件数量。", dirRemaining, ui.PageTheme().Foreground, func() {
-				m.openDashboardDir(cfg.Listen.ReadPath, "监听目录", false)
+				m.openDashboardDir(cfg.Listen.ReadPath, "监听目录")
 			})
 		})
 
@@ -387,8 +375,9 @@ func (m *Model) engineSummaryText() string {
 }
 
 func (m *Model) listenDirRemainingCount() int64 {
+	mgr := m.deps.Manager
 	cfg := m.activeConfig()
-	if cfg == nil {
+	if mgr == nil || cfg == nil {
 		return 0
 	}
 	dir := strings.TrimSpace(cfg.Listen.ReadPath)
@@ -401,8 +390,7 @@ func (m *Model) listenDirRemainingCount() int64 {
 		m.dirCount.mu.Unlock()
 		return 0
 	}
-	exts := append([]string(nil), cfg.Listen.AllowedExtensions...)
-	extKey := strings.Join(exts, ",")
+	extKey := strings.Join(cfg.Listen.AllowedExtensions, ",")
 
 	m.dirCount.mu.Lock()
 	count := m.dirCount.count
@@ -418,7 +406,7 @@ func (m *Model) listenDirRemainingCount() int64 {
 	if needRefresh {
 		invalidate := m.deps.OnInvalidate
 		go func() {
-			n := watcher.CountMatchingFiles(dir, exts)
+			n := mgr.PendingFileCount()
 			m.dirCount.mu.Lock()
 			changed := m.dirCount.count != n || m.dirCount.dir != dir || m.dirCount.extKey != extKey
 			m.dirCount.dir = dir
@@ -435,18 +423,25 @@ func (m *Model) listenDirRemainingCount() int64 {
 	return count
 }
 
-func (m *Model) openDashboardDir(targetDir, label string, ensureDir bool) {
+func (m *Model) openArchiveDir(status service.TaskStatus, label string) {
+	if m.deps.Platform == nil || m.deps.Manager == nil {
+		return
+	}
+	dir, err := m.deps.Manager.EnsureArchiveDir(status)
+	if err != nil {
+		m.setBanner("打开"+label+"失败: "+err.Error(), true)
+		return
+	}
+	if err := m.deps.Platform.OpenFolder(dir); err != nil {
+		m.setBanner("打开"+label+"失败: "+err.Error(), true)
+	}
+}
+
+func (m *Model) openDashboardDir(targetDir, label string) {
 	if m.deps.Platform == nil {
 		return
 	}
-	dir := strings.TrimSpace(targetDir)
-	if ensureDir && dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			m.setBanner("打开"+label+"失败: "+err.Error(), true)
-			return
-		}
-	}
-	if err := m.deps.Platform.OpenFolder(dir); err != nil {
+	if err := m.deps.Platform.OpenFolder(strings.TrimSpace(targetDir)); err != nil {
 		m.setBanner("打开"+label+"失败: "+err.Error(), true)
 	}
 }
