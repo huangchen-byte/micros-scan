@@ -380,8 +380,8 @@ func (m *Model) renderUploadStatusRow() {
 
 func (m *Model) engineSummaryText() string {
 	qrMsg := "未加载"
-	if m.deps.Pipeline != nil && m.deps.Pipeline.QR() != nil {
-		qrMsg = m.deps.Pipeline.QR().StatusMessage()
+	if m.deps.Pipeline != nil && m.deps.Pipeline.HasQR() {
+		qrMsg = m.deps.Pipeline.QRStatusMessage()
 	}
 	return fmt.Sprintf("识别引擎: %s | 轮询间隔: %dms", qrMsg, m.activeConfig().Listen.PollIntervalMS)
 }

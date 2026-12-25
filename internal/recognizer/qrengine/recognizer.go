@@ -124,7 +124,8 @@ func (r *Recognizer) Close() error {
 	return nil
 }
 
-func (r *Recognizer) detectAll(img image.Image) ([]recognizer.QRResult, error) {
+// Detect decodes all QR codes in img with their optional corner coordinates.
+func (r *Recognizer) Detect(img image.Image) ([]recognizer.QRResult, error) {
 	if img == nil {
 		return nil, nil
 	}
@@ -143,81 +144,4 @@ func (r *Recognizer) detectAll(img image.Image) ([]recognizer.QRResult, error) {
 	}()
 
 	return nativeDetectAndDecode(handle, data, w, h, stride, ch)
-}
-
-// Decode decodes the first QR code text in the full image.
-func (r *Recognizer) Decode(img image.Image) (string, error) {
-	all, err := r.detectAll(img)
-	if err != nil || len(all) == 0 {
-		return "", err
-	}
-	return all[0].Text, nil
-}
-
-// DecodeFromImage crops (x, y, width, height) and decodes the first QR code text.
-func (r *Recognizer) DecodeFromImage(img image.Image, x, y, width, height int) (string, error) {
-	sub, _, _, ok := recognizer.CropImage(img, x, y, width, height)
-	if !ok {
-		return "", nil
-	}
-	return r.Decode(sub)
-}
-
-// DecodeAll decodes all QR code texts in the full image (may contain duplicates).
-func (r *Recognizer) DecodeAll(img image.Image) ([]string, error) {
-	all, err := r.detectAll(img)
-	if err != nil {
-		return nil, err
-	}
-	texts := make([]string, 0, len(all))
-	for _, item := range all {
-		texts = append(texts, item.Text)
-	}
-	return texts, nil
-}
-
-// DecodeWithPoints decodes the first QR code with its 4 corner coordinates.
-func (r *Recognizer) DecodeWithPoints(img image.Image) (*recognizer.QRResult, error) {
-	all, err := r.detectAll(img)
-	if err != nil || len(all) == 0 {
-		return nil, err
-	}
-	res := all[0]
-	return &res, nil
-}
-
-// DecodeFromImageWithPoint crops (x, y, width, height), decodes the first QR code,
-// and translates its corner coordinates back to the original image coordinate system.
-func (r *Recognizer) DecodeFromImageWithPoint(img image.Image, x, y, width, height int) (*recognizer.QRResult, error) {
-	sub, ox, oy, ok := recognizer.CropImage(img, x, y, width, height)
-	if !ok {
-		return nil, nil
-	}
-	all, err := r.detectAll(sub)
-	if err != nil || len(all) == 0 {
-		return nil, err
-	}
-	recognizer.OffsetPoints(all[:1], ox, oy)
-	res := all[0]
-	return &res, nil
-}
-
-// DecodeAllWithPoints decodes all QR codes with their 4 corner coordinates.
-func (r *Recognizer) DecodeAllWithPoints(img image.Image) ([]recognizer.QRResult, error) {
-	return r.detectAll(img)
-}
-
-// DecodeFromImageWithPoints crops (x, y, width, height), decodes all QR codes,
-// and translates their corner coordinates back to the original image coordinate system.
-func (r *Recognizer) DecodeFromImageWithPoints(img image.Image, x, y, width, height int) ([]recognizer.QRResult, error) {
-	sub, ox, oy, ok := recognizer.CropImage(img, x, y, width, height)
-	if !ok {
-		return nil, nil
-	}
-	all, err := r.detectAll(sub)
-	if err != nil {
-		return nil, err
-	}
-	recognizer.OffsetPoints(all, ox, oy)
-	return all, nil
 }

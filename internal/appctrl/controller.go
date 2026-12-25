@@ -321,7 +321,7 @@ func (c *Controller) applyConfigLocked(next *config.Config) (*config.Config, err
 
 	if c.pipeline != nil {
 		var bar recognizer.BarcodeDecoder
-		if c.pipeline.Barcode() == nil ||
+		if !c.pipeline.HasBarcode() ||
 			cp.Barcode.TryHarder != prev.Barcode.TryHarder ||
 			!slices.Equal(cp.Barcode.Formats, prev.Barcode.Formats) {
 			bar = barcode.NewRecognizer(cp.Barcode.Formats, cp.Barcode.TryHarder, c.logger)

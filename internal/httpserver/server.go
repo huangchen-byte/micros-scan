@@ -26,7 +26,7 @@ var embeddedSampleQR []byte
 // Server exposes optional local debugging endpoints compatible with ScanController.java.
 type Server struct {
 	mu       sync.Mutex
-	qr       recognizer.QRDecoder
+	pipeline *recognizer.Pipeline
 	logger   *slog.Logger
 	onChange func()
 
@@ -43,8 +43,8 @@ func NewServer(qr recognizer.QRDecoder, logger *slog.Logger) *Server {
 		logger = slog.Default()
 	}
 	return &Server{
-		qr:     qr,
-		logger: logger,
+		pipeline: recognizer.NewPipeline(qr, nil, config.Default(), logger),
+		logger:   logger,
 	}
 }
 
@@ -191,15 +191,19 @@ func (s *Server) buildMux(prefix string, maxFileBytes int64) *http.ServeMux {
 	return mux
 }
 
+func (s *Server) qrUnavailableMessage() string {
+	msg := s.pipeline.QRStatusMessage()
+	if msg == "" {
+		return "二维码引擎未就绪"
+	}
+	return msg
+}
+
 func (s *Server) handleSample(w http.ResponseWriter, r *http.Request) {
-	if s.qr == nil || !s.qr.Available() {
-		msg := "二维码引擎未就绪"
-		if s.qr != nil && s.qr.StatusMessage() != "" {
-			msg = s.qr.StatusMessage()
-		}
+	if !s.pipeline.QRAvailable() {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"success": false,
-			"message": msg,
+			"message": s.qrUnavailableMessage(),
 		})
 		return
 	}
@@ -212,7 +216,7 @@ func (s *Server) handleSample(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	start := time.Now()
-	raw, err := s.qr.DecodeAllWithPoints(img)
+	rawCount, dedup, err := s.pipeline.DecodeQRDeduplicated(img)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"success": false,
@@ -220,13 +224,12 @@ func (s *Server) handleSample(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	dedup := recognizer.Deduplicate(raw)
 	if dedup == nil {
 		dedup = []recognizer.QRResult{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":    true,
-		"rawCount":   len(raw),
+		"rawCount":   rawCount,
 		"dedupCount": len(dedup),
 		"elapsedMs":  time.Since(start).Milliseconds(),
 		"results":    dedup,
@@ -235,14 +238,10 @@ func (s *Server) handleSample(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) withUpload(maxFileBytes int64, fn func(http.ResponseWriter, *http.Request, image.Image)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.qr == nil || !s.qr.Available() {
-			msg := "二维码引擎未就绪"
-			if s.qr != nil && s.qr.StatusMessage() != "" {
-				msg = s.qr.StatusMessage()
-			}
+		if !s.pipeline.QRAvailable() {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"success": false,
-				"message": msg,
+				"message": s.qrUnavailableMessage(),
 			})
 			return
 		}
@@ -280,7 +279,7 @@ func (s *Server) withUpload(maxFileBytes int64, fn func(http.ResponseWriter, *ht
 }
 
 func (s *Server) handleDecode(w http.ResponseWriter, _ *http.Request, img image.Image) {
-	text, err := s.qr.Decode(img)
+	text, err := s.pipeline.DecodeQR(img)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"success": false, "message": err.Error()})
 		return
@@ -293,7 +292,7 @@ func (s *Server) handleDecode(w http.ResponseWriter, _ *http.Request, img image.
 
 func (s *Server) handleDecodeFromImage(w http.ResponseWriter, r *http.Request, img image.Image) {
 	x, y, width, height := parseCropParams(r)
-	text, err := s.qr.DecodeFromImage(img, x, y, width, height)
+	text, err := s.pipeline.DecodeQRRegion(img, x, y, width, height)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"success": false, "message": err.Error()})
 		return
@@ -305,7 +304,7 @@ func (s *Server) handleDecodeFromImage(w http.ResponseWriter, r *http.Request, i
 }
 
 func (s *Server) handleDecodeAll(w http.ResponseWriter, _ *http.Request, img image.Image) {
-	results, err := s.qr.DecodeAll(img)
+	results, err := s.pipeline.DecodeAllQR(img)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"success": false, "message": err.Error()})
 		return
@@ -321,7 +320,7 @@ func (s *Server) handleDecodeAll(w http.ResponseWriter, _ *http.Request, img ima
 }
 
 func (s *Server) handleDecodeWithPoints(w http.ResponseWriter, _ *http.Request, img image.Image) {
-	res, err := s.qr.DecodeWithPoints(img)
+	res, err := s.pipeline.DecodeQRWithPoints(img)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"success": false, "message": err.Error()})
 		return
@@ -338,7 +337,7 @@ func (s *Server) handleDecodeWithPoints(w http.ResponseWriter, _ *http.Request, 
 }
 
 func (s *Server) handleDecodeAllWithPoints(w http.ResponseWriter, _ *http.Request, img image.Image) {
-	results, err := s.qr.DecodeAllWithPoints(img)
+	results, err := s.pipeline.DecodeAllQRWithPoints(img)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"success": false, "message": err.Error()})
 		return
@@ -355,7 +354,7 @@ func (s *Server) handleDecodeAllWithPoints(w http.ResponseWriter, _ *http.Reques
 
 func (s *Server) handleDecodeFromImageWithPoints(w http.ResponseWriter, r *http.Request, img image.Image) {
 	x, y, width, height := parseCropParams(r)
-	results, err := s.qr.DecodeFromImageWithPoints(img, x, y, width, height)
+	results, err := s.pipeline.DecodeQRRegionWithPoints(img, x, y, width, height)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"success": false, "message": err.Error()})
 		return
@@ -371,18 +370,17 @@ func (s *Server) handleDecodeFromImageWithPoints(w http.ResponseWriter, r *http.
 }
 
 func (s *Server) handleDeduplicate(w http.ResponseWriter, _ *http.Request, img image.Image) {
-	raw, err := s.qr.DecodeAllWithPoints(img)
+	rawCount, dedup, err := s.pipeline.DecodeQRDeduplicated(img)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"success": false, "message": err.Error()})
 		return
 	}
-	dedup := recognizer.Deduplicate(raw)
 	if dedup == nil {
 		dedup = []recognizer.QRResult{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":    true,
-		"rawCount":   len(raw),
+		"rawCount":   rawCount,
 		"dedupCount": len(dedup),
 		"results":    dedup,
 	})
@@ -391,8 +389,8 @@ func (s *Server) handleDeduplicate(w http.ResponseWriter, _ *http.Request, img i
 func parseCropParams(r *http.Request) (x, y, width, height int) {
 	x = parseIntOrDefault(r.FormValue("x"), 0)
 	y = parseIntOrDefault(r.FormValue("y"), 0)
-	width = parseIntOrDefault(r.FormValue("width"), 600)
-	height = parseIntOrDefault(r.FormValue("height"), 650)
+	width = parseIntOrDefault(r.FormValue("width"), recognizer.DefaultDebugCrop.Dx())
+	height = parseIntOrDefault(r.FormValue("height"), recognizer.DefaultDebugCrop.Dy())
 	return x, y, width, height
 }
 

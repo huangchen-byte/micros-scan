@@ -12,15 +12,13 @@ type QRResult struct {
 	Points [][2]float32 `json:"points"`
 }
 
-// QRDecoder defines the QR code recognition contract matching QrCodeRecognizer.
+// DefaultDebugCrop is the default crop rectangle used by debug HTTP and UI workflows.
+var DefaultDebugCrop = image.Rect(0, 0, 600, 650)
+
+// QRDecoder defines the minimal QR code engine contract.
+// Higher-level cropping, coordinate offsetting, deduplication, and mode dispatch live in Pipeline.
 type QRDecoder interface {
-	Decode(img image.Image) (string, error)
-	DecodeFromImage(img image.Image, x, y, width, height int) (string, error)
-	DecodeAll(img image.Image) ([]string, error)
-	DecodeWithPoints(img image.Image) (*QRResult, error)
-	DecodeFromImageWithPoint(img image.Image, x, y, width, height int) (*QRResult, error)
-	DecodeFromImageWithPoints(img image.Image, x, y, width, height int) ([]QRResult, error)
-	DecodeAllWithPoints(img image.Image) ([]QRResult, error)
+	Detect(img image.Image) ([]QRResult, error)
 	Available() bool
 	StatusMessage() string
 	Close() error

@@ -17,33 +17,14 @@ import (
 )
 
 type mockQRDecoder struct {
-	available bool
-	lastCrop  [4]int
+	available  bool
+	lastBounds image.Rectangle
 }
 
-func (m *mockQRDecoder) Decode(image.Image) (string, error) { return "QR-SINGLE", nil }
-func (m *mockQRDecoder) DecodeFromImage(_ image.Image, x, y, w, h int) (string, error) {
-	m.lastCrop = [4]int{x, y, w, h}
-	return "QR-CROP", nil
-}
-func (m *mockQRDecoder) DecodeAll(image.Image) ([]string, error) {
-	return []string{"QR-1", "QR-1", "QR-2"}, nil
-}
-func (m *mockQRDecoder) DecodeWithPoints(image.Image) (*recognizer.QRResult, error) {
-	return &recognizer.QRResult{
-		Text:   "QR-PT",
-		Points: [][2]float32{{1, 2}, {3, 2}, {3, 4}, {1, 4}},
-	}, nil
-}
-func (m *mockQRDecoder) DecodeFromImageWithPoint(_ image.Image, x, y, w, h int) (*recognizer.QRResult, error) {
-	m.lastCrop = [4]int{x, y, w, h}
-	return &recognizer.QRResult{Text: "QR-CROP-PT"}, nil
-}
-func (m *mockQRDecoder) DecodeFromImageWithPoints(_ image.Image, x, y, w, h int) ([]recognizer.QRResult, error) {
-	m.lastCrop = [4]int{x, y, w, h}
-	return []recognizer.QRResult{{Text: "QR-CROP-1"}}, nil
-}
-func (m *mockQRDecoder) DecodeAllWithPoints(image.Image) ([]recognizer.QRResult, error) {
+func (m *mockQRDecoder) Detect(img image.Image) ([]recognizer.QRResult, error) {
+	if img != nil {
+		m.lastBounds = img.Bounds()
+	}
 	return []recognizer.QRResult{
 		{Text: "DUP-1", Points: [][2]float32{{0, 0}, {10, 0}, {10, 10}, {0, 10}}},
 		{Text: "DUP-1", Points: [][2]float32{{0, 0}, {10, 0}, {10, 10}, {0, 10}}},
@@ -54,9 +35,9 @@ func (m *mockQRDecoder) Available() bool       { return m.available }
 func (m *mockQRDecoder) StatusMessage() string { return "unavailable in test" }
 func (m *mockQRDecoder) Close() error          { return nil }
 
-func makeMultipartPNG(t *testing.T) (*bytes.Buffer, string) {
+func makeMultipartPNG(t *testing.T, w, h int) (*bytes.Buffer, string) {
 	t.Helper()
-	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	img.SetRGBA(0, 0, color.RGBA{R: 255, G: 255, B: 255, A: 255})
 	var pngBuf bytes.Buffer
 	if err := png.Encode(&pngBuf, img); err != nil {
@@ -94,29 +75,34 @@ func TestAllEightScanControllerEndpoints(t *testing.T) {
 	}
 
 	// 2. POST /decode
-	body, ct := makeMultipartPNG(t)
+	body, ct := makeMultipartPNG(t, 640, 700)
 	req := httptest.NewRequest(http.MethodPost, "/scan-config/scan/qrcode/decode", body)
 	req.Header.Set("Content-Type", ct)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	var decodeResp map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &decodeResp)
-	if decodeResp["success"] != true || decodeResp["text"] != "QR-SINGLE" {
+	if decodeResp["success"] != true || decodeResp["text"] != "DUP-1" {
 		t.Fatalf("unexpected /decode response: %+v", decodeResp)
 	}
 
-	// 3. POST /decodeFromImage (defaults 0,0,600,650 + custom override)
-	body, ct = makeMultipartPNG(t)
+	// 3. POST /decodeFromImage (custom crop override applied via CropImage)
+	body, ct = makeMultipartPNG(t, 640, 700)
 	req = httptest.NewRequest(http.MethodPost, "/scan-config/scan/qrcode/decodeFromImage?x=12&y=34&width=100&height=200", body)
 	req.Header.Set("Content-Type", ct)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if mock.lastCrop != [4]int{12, 34, 100, 200} {
-		t.Fatalf("unexpected crop params: %+v", mock.lastCrop)
+	if mock.lastBounds.Min != image.Pt(12, 34) || mock.lastBounds.Dx() != 100 || mock.lastBounds.Dy() != 200 {
+		t.Fatalf("unexpected cropped bounds: %v", mock.lastBounds)
+	}
+	var cropResp map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &cropResp)
+	if cropResp["success"] != true || cropResp["text"] != "DUP-1" {
+		t.Fatalf("unexpected /decodeFromImage response: %+v", cropResp)
 	}
 
 	// 4. POST /decodeAll
-	body, ct = makeMultipartPNG(t)
+	body, ct = makeMultipartPNG(t, 640, 700)
 	req = httptest.NewRequest(http.MethodPost, "/scan-config/scan/qrcode/decodeAll", body)
 	req.Header.Set("Content-Type", ct)
 	rec = httptest.NewRecorder()
@@ -128,19 +114,19 @@ func TestAllEightScanControllerEndpoints(t *testing.T) {
 	}
 
 	// 5. POST /decodeWithPoints
-	body, ct = makeMultipartPNG(t)
+	body, ct = makeMultipartPNG(t, 640, 700)
 	req = httptest.NewRequest(http.MethodPost, "/scan-config/scan/qrcode/decodeWithPoints", body)
 	req.Header.Set("Content-Type", ct)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	var ptResp map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &ptResp)
-	if ptResp["success"] != true || ptResp["text"] != "QR-PT" {
+	if ptResp["success"] != true || ptResp["text"] != "DUP-1" {
 		t.Fatalf("unexpected /decodeWithPoints response: %+v", ptResp)
 	}
 
 	// 6. POST /decodeAllWithPoints
-	body, ct = makeMultipartPNG(t)
+	body, ct = makeMultipartPNG(t, 640, 700)
 	req = httptest.NewRequest(http.MethodPost, "/scan-config/scan/qrcode/decodeAllWithPoints", body)
 	req.Header.Set("Content-Type", ct)
 	rec = httptest.NewRecorder()
@@ -151,18 +137,39 @@ func TestAllEightScanControllerEndpoints(t *testing.T) {
 		t.Fatalf("unexpected /decodeAllWithPoints response: %+v", allPtResp)
 	}
 
-	// 7. POST /decodeFromImageWithPoints (default dimensions)
-	body, ct = makeMultipartPNG(t)
+	// 7. POST /decodeFromImageWithPoints (default dimensions from DefaultDebugCrop)
+	body, ct = makeMultipartPNG(t, 640, 700)
 	req = httptest.NewRequest(http.MethodPost, "/scan-config/scan/qrcode/decodeFromImageWithPoints", body)
 	req.Header.Set("Content-Type", ct)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if mock.lastCrop != [4]int{0, 0, 600, 650} {
-		t.Fatalf("expected default crop (0,0,600,650), got %+v", mock.lastCrop)
+	if mock.lastBounds != recognizer.DefaultDebugCrop {
+		t.Fatalf("expected default crop %v, got %v", recognizer.DefaultDebugCrop, mock.lastBounds)
+	}
+
+	// 7b. POST /decodeFromImageWithPoints (custom crop offsets points back to full image)
+	body, ct = makeMultipartPNG(t, 640, 700)
+	req = httptest.NewRequest(http.MethodPost, "/scan-config/scan/qrcode/decodeFromImageWithPoints?x=15&y=25&width=120&height=140", body)
+	req.Header.Set("Content-Type", ct)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if mock.lastBounds.Min != image.Pt(15, 25) || mock.lastBounds.Dx() != 120 || mock.lastBounds.Dy() != 140 {
+		t.Fatalf("unexpected cropped bounds: %v", mock.lastBounds)
+	}
+	var cropPtResp struct {
+		Success bool                  `json:"success"`
+		Count   int                   `json:"count"`
+		Results []recognizer.QRResult `json:"results"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &cropPtResp); err != nil {
+		t.Fatal(err)
+	}
+	if !cropPtResp.Success || cropPtResp.Count != 3 || cropPtResp.Results[0].Points[0] != [2]float32{15, 25} {
+		t.Fatalf("unexpected /decodeFromImageWithPoints offset response: %+v", cropPtResp)
 	}
 
 	// 8. POST /deduplicate
-	body, ct = makeMultipartPNG(t)
+	body, ct = makeMultipartPNG(t, 640, 700)
 	req = httptest.NewRequest(http.MethodPost, "/scan-config/scan/qrcode/deduplicate", body)
 	req.Header.Set("Content-Type", ct)
 	rec = httptest.NewRecorder()

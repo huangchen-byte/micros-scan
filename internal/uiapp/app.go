@@ -167,8 +167,8 @@ func NewModel(deps ...Deps) *Model {
 		recordsPager: pagination.State{Page: 1, PageSize: defaultListPageSize},
 		debug: debugState{
 			mode:       debugModePipeline,
-			cropWidth:  600,
-			cropHeight: 650,
+			cropWidth:  float64(recognizer.DefaultDebugCrop.Dx()),
+			cropHeight: float64(recognizer.DefaultDebugCrop.Dy()),
 		},
 		logs: logsState{
 			levelFilter: "ALL",
@@ -665,7 +665,7 @@ func (m *Model) renderHeaderBadges() {
 		ui.Badge("监控已停止").Secondary()
 	}
 
-	if m.deps.Pipeline != nil && m.deps.Pipeline.QR() != nil && m.deps.Pipeline.QR().Available() {
+	if m.deps.Pipeline != nil && m.deps.Pipeline.QRAvailable() {
 		ui.Badge("识别引擎就绪").Primary()
 	} else {
 		ui.Badge("识别引擎降级").Danger()

@@ -22,7 +22,7 @@ func TestRecognizerDisabled(t *testing.T) {
 	if rec.StatusMessage() == "" {
 		t.Fatal("expected non-empty StatusMessage()")
 	}
-	if _, err := rec.Decode(nil); err != nil {
-		t.Fatalf("Decode(nil) should return nil, got %v", err)
+	if _, err := rec.Detect(nil); err != nil {
+		t.Fatalf("Detect(nil) should return nil, got %v", err)
 	}
 }

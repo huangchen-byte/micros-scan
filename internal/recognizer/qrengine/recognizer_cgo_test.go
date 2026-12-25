@@ -26,9 +26,9 @@ func TestEngineRealSample(t *testing.T) {
 		t.Fatalf("expected native QR engine available: %s", rec.StatusMessage())
 	}
 
-	results, err := rec.DecodeAllWithPoints(img)
+	results, err := rec.Detect(img)
 	if err != nil {
-		t.Fatalf("DecodeAllWithPoints failed: %v", err)
+		t.Fatalf("Detect failed: %v", err)
 	}
 	if len(results) == 0 {
 		t.Fatal("expected at least 1 QR code in sample image")

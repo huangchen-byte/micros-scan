@@ -64,7 +64,7 @@ func TestControllerApplyConfigPersistsAndPropagatesWithRealLogger(t *testing.T) 
 	if mon.calls != 1 || mon.lastCfg.Listen.PollIntervalMS != 2500 {
 		t.Fatalf("expected monitor updated once with 2500, got calls=%d cfg=%+v", mon.calls, mon.lastCfg)
 	}
-	if pipe.Barcode() == nil {
+	if !pipe.HasBarcode() {
 		t.Fatal("expected pipeline barcode decoder rebuilt")
 	}
 

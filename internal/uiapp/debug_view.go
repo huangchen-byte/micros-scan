@@ -293,12 +293,11 @@ func (m *Model) runDebugRecognize() {
 			res.Source, res.Code, res.RawCode, time.Since(start).Milliseconds())
 
 	case debugModeQRSingle:
-		qr := m.deps.Pipeline.QR()
-		if qr == nil || !qr.Available() {
+		if !m.deps.Pipeline.QRAvailable() {
 			m.debug.lastErr = "识别引擎未就绪"
 			return
 		}
-		res, err := qr.DecodeWithPoints(img)
+		res, err := m.deps.Pipeline.DecodeQRWithPoints(img)
 		if err != nil {
 			m.debug.lastErr = err.Error()
 			return
@@ -311,31 +310,28 @@ func (m *Model) runDebugRecognize() {
 			res.Text, res.Points, time.Since(start).Milliseconds())
 
 	case debugModeQRDedup:
-		qr := m.deps.Pipeline.QR()
-		if qr == nil || !qr.Available() {
+		if !m.deps.Pipeline.QRAvailable() {
 			m.debug.lastErr = "识别引擎未就绪"
 			return
 		}
-		raw, err := qr.DecodeAllWithPoints(img)
+		rawCount, dedup, err := m.deps.Pipeline.DecodeQRDeduplicated(img)
 		if err != nil {
 			m.debug.lastErr = err.Error()
 			return
 		}
-		dedup := recognizer.Deduplicate(raw)
 		var lines []string
-		lines = append(lines, fmt.Sprintf("原始数量: %d，去重后: %d，耗时: %dms", len(raw), len(dedup), time.Since(start).Milliseconds()))
+		lines = append(lines, fmt.Sprintf("原始数量: %d，去重后: %d，耗时: %dms", rawCount, len(dedup), time.Since(start).Milliseconds()))
 		for i, r := range dedup {
 			lines = append(lines, fmt.Sprintf("#%d 文本=%s 角点=%v", i+1, r.Text, r.Points))
 		}
 		m.debug.outputText = strings.Join(lines, "\n")
 
 	case debugModeQRRegion:
-		qr := m.deps.Pipeline.QR()
-		if qr == nil || !qr.Available() {
+		if !m.deps.Pipeline.QRAvailable() {
 			m.debug.lastErr = "识别引擎未就绪"
 			return
 		}
-		res, err := qr.DecodeFromImageWithPoints(img, x, y, w, h)
+		res, err := m.deps.Pipeline.DecodeQRRegionWithPoints(img, x, y, w, h)
 		if err != nil {
 			m.debug.lastErr = err.Error()
 			return
@@ -348,12 +344,11 @@ func (m *Model) runDebugRecognize() {
 		m.debug.outputText = strings.Join(lines, "\n")
 
 	case debugModeBarcode:
-		bar := m.deps.Pipeline.Barcode()
-		if bar == nil {
+		if !m.deps.Pipeline.HasBarcode() {
 			m.debug.lastErr = "条码引擎未初始化"
 			return
 		}
-		text, err := bar.DecodeRegion(img, x, y, w, h)
+		text, err := m.deps.Pipeline.DecodeBarcodeRegion(img, x, y, w, h)
 		if err != nil {
 			m.debug.lastErr = err.Error()
 			return
