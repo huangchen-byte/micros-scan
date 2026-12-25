@@ -82,8 +82,9 @@ func (m *Model) renderDebugView() {
 
 	ui.Column().FillWidth().Gap(settingSectionGap).Children(func() {
 		// Section 1: Local HTTP debug server
+		httpCfg := m.activeConfig().HTTP
 		httpRunning := m.deps.HTTP != nil && m.deps.HTTP.Running()
-		httpDesc := fmt.Sprintf("兼容原 ScanController 接口 (%s/scan/qrcode/*)", m.deps.Config.HTTP.ContextPath)
+		httpDesc := fmt.Sprintf("兼容原 ScanController 接口 (%s/scan/qrcode/*)", httpCfg.ContextPath)
 		if httpRunning && m.deps.HTTP.Addr() != "" {
 			httpDesc = "当前监听地址: " + m.deps.HTTP.Addr()
 		}
@@ -103,7 +104,7 @@ func (m *Model) renderDebugView() {
 					if ui.Button("启动 HTTP 服务").Primary().Clicked() {
 						if m.deps.HTTP == nil {
 							m.setBanner("HTTP 调试服务未初始化", true)
-						} else if err := m.deps.HTTP.Start(m.deps.Config.HTTP); err != nil {
+						} else if err := m.deps.HTTP.Start(httpCfg); err != nil {
 							m.setBanner("启动 HTTP 服务失败: "+err.Error(), true)
 						} else {
 							m.clearErrorBanner()

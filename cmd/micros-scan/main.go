@@ -13,101 +13,16 @@ import (
 	"os"
 	"os/signal"
 	"strings"
-	"sync"
 	"syscall"
-	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
 
 	"micros-scan/assets"
-	"micros-scan/internal/autostart"
-	"micros-scan/internal/config"
-	"micros-scan/internal/httpserver"
-	"micros-scan/internal/logging"
-	"micros-scan/internal/recognizer"
-	"micros-scan/internal/recognizer/barcode"
-	"micros-scan/internal/recognizer/qrengine"
-	"micros-scan/internal/service"
+	"micros-scan/internal/appctrl"
 	"micros-scan/internal/uiapp"
-	"micros-scan/internal/uploader"
 )
-
-type runtimeStack struct {
-	cfg        *config.Config
-	cfgPath    string
-	logMgr     *logging.Manager
-	qrRec      *qrengine.Recognizer
-	barRec     *barcode.Recognizer
-	pipeline   *recognizer.Pipeline
-	mgr        *service.Manager
-	httpSrv    *httpserver.Server
-	shutdownMu sync.Mutex
-	stopped    bool
-}
-
-func initRuntime(configPath string) (*runtimeStack, error) {
-	cfg, resolvedPath, err := config.Load(configPath)
-	if err != nil {
-		return nil, err
-	}
-	if err := cfg.EnsureRuntimeDirs(resolvedPath); err != nil {
-		return nil, fmt.Errorf("初始化运行目录失败: %w", err)
-	}
-
-	logMgr, err := logging.NewManager(logging.Options{
-		Dir:        cfg.Logging.Dir,
-		Level:      cfg.Logging.Level,
-		MaxSizeMB:  cfg.Logging.MaxSizeMB,
-		MaxAgeDays: cfg.Logging.MaxAgeDays,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("初始化日志失败: %w", err)
-	}
-	logger := logMgr.Logger
-	logger.Info("配置加载完成", slog.String("path", resolvedPath))
-
-	qrRec := qrengine.NewRecognizer(qrengine.Options{
-		Enabled:  cfg.QRCode.Enabled,
-		PoolSize: cfg.Worker.Concurrency,
-		Logger:   logger,
-	})
-
-	barRec := barcode.NewRecognizer(cfg.Barcode.Formats, cfg.Barcode.TryHarder, logger)
-	pipeline := recognizer.NewPipeline(qrRec, barRec, cfg, logger)
-	up := uploader.NewHTTPUploader(logger)
-	mgr := service.NewManager(cfg, pipeline, up, logger)
-	httpSrv := httpserver.NewServer(qrRec, logger)
-
-	return &runtimeStack{
-		cfg:      cfg,
-		cfgPath:  resolvedPath,
-		logMgr:   logMgr,
-		qrRec:    qrRec,
-		barRec:   barRec,
-		pipeline: pipeline,
-		mgr:      mgr,
-		httpSrv:  httpSrv,
-	}, nil
-}
-
-func (r *runtimeStack) shutdown() {
-	r.shutdownMu.Lock()
-	if r.stopped {
-		r.shutdownMu.Unlock()
-		return
-	}
-	r.stopped = true
-	r.shutdownMu.Unlock()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = r.httpSrv.Stop(ctx)
-	r.mgr.Stop()
-	_ = r.qrRec.Close()
-	_ = r.logMgr.Close()
-}
 
 func main() {
 	configPath := flag.String("config", "", "指定 TOML 配置文件路径")
@@ -116,33 +31,27 @@ func main() {
 	flag.Parse()
 
 	customConfigPath := strings.TrimSpace(*configPath)
-	rt, err := initRuntime(customConfigPath)
+	ctrl, err := appctrl.Open(customConfigPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "启动失败: %v\n", err)
 		os.Exit(1)
 	}
 
 	if *headless {
-		runHeadless(rt)
+		runHeadless(ctrl)
 		return
 	}
-	runDesktop(rt, *autoStartLaunch, customConfigPath)
+	runDesktop(ctrl, *autoStartLaunch)
 }
 
-func runHeadless(rt *runtimeStack) {
-	defer rt.shutdown()
-	logger := rt.logMgr.Logger
+func runHeadless(ctrl *appctrl.Controller) {
+	defer ctrl.Shutdown()
+	logger := ctrl.Logger()
 	logger.Info("以 --headless 无头模式启动 Micros Scan")
 
-	if err := rt.mgr.Start(context.Background()); err != nil {
-		logger.Error("启动目录监控失败", slog.Any("error", err))
+	if err := ctrl.StartHeadless(context.Background()); err != nil {
+		logger.Error("无头模式启动失败", slog.Any("error", err))
 		os.Exit(1)
-	}
-	if rt.cfg.HTTP.Enabled {
-		if err := rt.httpSrv.Start(rt.cfg.HTTP); err != nil {
-			logger.Error("启动本地 HTTP 调试服务失败", slog.Any("error", err))
-			os.Exit(1)
-		}
 	}
 
 	sigCtx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -151,43 +60,29 @@ func runHeadless(rt *runtimeStack) {
 	logger.Info("收到退出信号，正在优雅关闭...")
 }
 
-func runDesktop(rt *runtimeStack, autoStartLaunch bool, customConfigPath string) {
-	defer rt.shutdown()
-	logger := rt.logMgr.Logger
+func runDesktop(ctrl *appctrl.Controller, autoStartLaunch bool) {
+	defer ctrl.Shutdown()
+	logger := ctrl.Logger()
 
-	autoMgr := autostart.NewManager()
-	if skipped, err := autoMgr.SyncOnStartup(rt.cfg.App.AutoStart, customConfigPath); err != nil {
+	if skipped, err := ctrl.SyncAutoStartOnStartup(); err != nil {
 		logger.Warn("同步开机自动启动配置失败", slog.Any("error", err))
 	} else if skipped {
 		logger.Debug("开发或临时目录进程跳过同步开机自动启动")
 	}
 
-	if rt.cfg.HTTP.Enabled {
-		if err := rt.httpSrv.Start(rt.cfg.HTTP); err != nil {
-			logger.Warn("自动启动本地 HTTP 调试服务失败", slog.Any("error", err))
-		}
+	if err := ctrl.StartHTTPAutoIfEnabled(); err != nil {
+		logger.Warn("自动启动本地 HTTP 调试服务失败", slog.Any("error", err))
 	}
 
 	inv := new(app.Invalidator)
-	rt.mgr.SetOnChange(inv.Invalidate)
-	rt.httpSrv.SetOnChange(inv.Invalidate)
-	rt.logMgr.Ring.SetOnChange(inv.Invalidate)
+	ctrl.SetOnChange(inv.Invalidate)
 
 	model := uiapp.NewModel(uiapp.Deps{
-		Config:     rt.cfg,
-		ConfigPath: rt.cfgPath,
-		Manager:    rt.mgr,
-		Pipeline:   rt.pipeline,
-		HTTP:       rt.httpSrv,
-		LogBuffer:  rt.logMgr.Ring,
-		SetAutoStart: func(enabled bool) error {
-			return autoMgr.Apply(enabled, customConfigPath)
-		},
-		OnConfigChange: func(next *config.Config) {
-			rt.shutdownMu.Lock()
-			rt.cfg = next.Clone()
-			rt.shutdownMu.Unlock()
-		},
+		Controller:   ctrl,
+		Manager:      ctrl.Manager(),
+		Pipeline:     ctrl.Pipeline(),
+		HTTP:         ctrl.HTTP(),
+		LogBuffer:    ctrl.LogRing(),
 		OnInvalidate: inv.Invalidate,
 	})
 
@@ -196,7 +91,7 @@ func runDesktop(rt *runtimeStack, autoStartLaunch bool, customConfigPath string)
 		trayReady := false
 
 		quitAll := func() {
-			rt.shutdown()
+			ctrl.Shutdown()
 			application.Quit()
 		}
 
@@ -220,14 +115,11 @@ func runDesktop(rt *runtimeStack, autoStartLaunch bool, customConfigPath string)
 			WindowControls:    model.WindowControlsStyle,
 			Invalidator:       inv,
 			OnCloseRequest: func(allow func()) {
-				rt.shutdownMu.Lock()
-				minTray := rt.cfg.App.MinimizeToTray
-				rt.shutdownMu.Unlock()
-				if minTray && trayReady && win != nil {
+				if ctrl.MinimizeToTray() && trayReady && win != nil {
 					win.Hide()
 					return
 				}
-				rt.shutdown()
+				ctrl.Shutdown()
 				allow()
 			},
 		}, ui.PageConfig{View: model.Page, Theme: model.Theme(), Styles: model.Styles()})
@@ -279,7 +171,7 @@ func runDesktop(rt *runtimeStack, autoStartLaunch bool, customConfigPath string)
 			trayReady = true
 		}
 
-		if autoStartLaunch && rt.cfg.App.StartMinimized && trayReady && win != nil {
+		if autoStartLaunch && ctrl.StartMinimized() && trayReady && win != nil {
 			win.Hide()
 			logger.Info("开机自启已最小化至系统托盘")
 		}

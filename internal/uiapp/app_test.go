@@ -25,6 +25,7 @@ import (
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
 
+	"micros-scan/internal/appctrl"
 	"micros-scan/internal/config"
 	"micros-scan/internal/logging"
 	"micros-scan/internal/recognizer"
@@ -39,7 +40,6 @@ type fakeMonitor struct {
 	running    bool
 	records    []service.TaskRecord
 	stats      service.Stats
-	retriedID  string
 	updatedCfg *config.Config
 	startErr   error
 }
@@ -78,21 +78,6 @@ func (f *fakeMonitor) Snapshot() ([]service.TaskRecord, service.Stats) {
 	out := make([]service.TaskRecord, len(f.records))
 	copy(out, f.records)
 	return out, f.stats
-}
-
-func (f *fakeMonitor) RetryRecord(id string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.retriedID = id
-	for i := range f.records {
-		if f.records[i].ID == id {
-			f.records[i].Status = service.StatusSuccess
-			f.records[i].ErrorMsg = ""
-			f.stats.Failed--
-			f.stats.Success++
-		}
-	}
-	return nil
 }
 
 type fakeHTTP struct {
@@ -271,8 +256,8 @@ func TestDashboardStartStopAndRetry(t *testing.T) {
 
 	var startProbeCalls atomic.Int32
 	m := NewModel(Deps{
-		Config:  cfg,
-		Manager: mon,
+		Controller: appctrl.New(appctrl.Options{Config: cfg, Monitor: mon}),
+		Manager:    mon,
 		TestUploadURL: func(ctx context.Context, targetURL string, connectTimeout, readTimeout time.Duration) (uploader.ProbeResult, error) {
 			startProbeCalls.Add(1)
 			return uploader.ProbeResult{StatusCode: 200, Message: "连接成功：服务可用，接口存在（耗时 5ms）"}, nil
@@ -352,11 +337,11 @@ func TestDebugTabImageRecognizeAndHTTPServerToggle(t *testing.T) {
 	plat := &fakePlatform{pickedFile: imgPath}
 
 	m := NewModel(Deps{
-		Config:   cfg,
-		Manager:  &fakeMonitor{},
-		Pipeline: pipeline,
-		HTTP:     httpCtrl,
-		Platform: plat,
+		Controller: appctrl.New(appctrl.Options{Config: cfg, Pipeline: pipeline}),
+		Manager:    &fakeMonitor{},
+		Pipeline:   pipeline,
+		HTTP:       httpCtrl,
+		Platform:   plat,
 	})
 	driver := openHeadless(t, m)
 
@@ -394,15 +379,18 @@ func TestSettingsTabSaveValidationAndPersistence(t *testing.T) {
 	var saveCount int
 
 	m := NewModel(Deps{
-		Config:     cfg,
-		ConfigPath: cfgPath,
-		Manager:    mon,
-		Platform:   plat,
-		SaveConfig: func(p string, c *config.Config) error {
-			savedPath = p
-			saveCount++
-			return config.Save(p, c)
-		},
+		Controller: appctrl.New(appctrl.Options{
+			Config:     cfg,
+			ConfigPath: cfgPath,
+			Monitor:    mon,
+			SaveConfig: func(p string, c *config.Config) error {
+				savedPath = p
+				saveCount++
+				return config.Save(p, c)
+			},
+		}),
+		Manager:  mon,
+		Platform: plat,
 	})
 	driver := openHeadless(t, m)
 
@@ -627,19 +615,22 @@ func TestSettingsAutoStartToggleVisibilityAndRollback(t *testing.T) {
 	saveCalls := 0
 
 	model := NewModel(Deps{
-		Config:     cfg,
-		ConfigPath: cfgPath,
-		Manager:    mon,
-		HTTP:       &fakeHTTP{},
-		Platform:   &fakePlatform{},
-		SetAutoStart: func(enabled bool) error {
-			autoStartCalls = append(autoStartCalls, enabled)
-			return autoStartErr
-		},
-		SaveConfig: func(path string, c *config.Config) error {
-			saveCalls++
-			return config.Save(path, c)
-		},
+		Controller: appctrl.New(appctrl.Options{
+			Config:     cfg,
+			ConfigPath: cfgPath,
+			Monitor:    mon,
+			SetAutoStart: func(enabled bool) error {
+				autoStartCalls = append(autoStartCalls, enabled)
+				return autoStartErr
+			},
+			SaveConfig: func(path string, c *config.Config) error {
+				saveCalls++
+				return config.Save(path, c)
+			},
+		}),
+		Manager:  mon,
+		HTTP:     &fakeHTTP{},
+		Platform: &fakePlatform{},
 	})
 	driver := openHeadless(t, model)
 
@@ -688,7 +679,7 @@ func TestSettingsAutoStartToggleVisibilityAndRollback(t *testing.T) {
 	if saveCalls != saveCallsBefore {
 		t.Fatalf("expected SaveConfig not called on SetAutoStart failure, calls went from %d to %d", saveCallsBefore, saveCalls)
 	}
-	if !model.settings.autoStart || !model.deps.Config.App.AutoStart {
+	if !model.settings.autoStart || !model.deps.Controller.Config().App.AutoStart {
 		t.Fatal("expected autoStart switch and config rolled back to true on failure")
 	}
 	if !hasText(driver, "开机启动时最小化到托盘") {
@@ -729,9 +720,9 @@ func TestLogsTabFilterAndClear(t *testing.T) {
 	})
 
 	m := NewModel(Deps{
-		Config:    config.Default(),
-		Manager:   &fakeMonitor{},
-		LogBuffer: ring,
+		Controller: appctrl.New(appctrl.Options{Config: config.Default()}),
+		Manager:    &fakeMonitor{},
+		LogBuffer:  ring,
 	})
 	driver := openHeadless(t, m)
 
@@ -763,8 +754,8 @@ func TestLogsTabFilterAndClear(t *testing.T) {
 
 func TestCustomTitlebarLayoutAndWindowControls(t *testing.T) {
 	m := NewModel(Deps{
-		Config:  config.Default(),
-		Manager: &fakeMonitor{},
+		Controller: appctrl.New(appctrl.Options{Config: config.Default()}),
+		Manager:    &fakeMonitor{},
 	})
 	page := ui.NewPage(ui.PageConfig{View: m.Page})
 	driver, err := app.NewDriver(desktop.Configure(page, app.Config{
@@ -840,7 +831,7 @@ func TestCustomTitlebarLayoutAndWindowControls(t *testing.T) {
 
 func TestCustomTitlebarDisplaysInjectedAppVersion(t *testing.T) {
 	m := NewModel(Deps{
-		Config:     config.Default(),
+		Controller: appctrl.New(appctrl.Options{Config: config.Default()}),
 		Manager:    &fakeMonitor{},
 		AppVersion: "v2.3.4",
 	})
@@ -875,8 +866,8 @@ func TestStartMonitorWithMissingRequiredShowsWarningAndNavigatesToSettings(t *te
 	cfg.Listen.UploadURL = ""
 
 	m := NewModel(Deps{
-		Config:  cfg,
-		Manager: mon,
+		Controller: appctrl.New(appctrl.Options{Config: cfg, Monitor: mon}),
+		Manager:    mon,
 	})
 	// Switch settings category away from Listen to verify it jumps back to 监听与上传.
 	m.settings.activeCategory = settingsCatDesktop
@@ -922,10 +913,12 @@ func TestSettingsUploadURLTestButton(t *testing.T) {
 	doneCh := make(chan struct{}, 4)
 
 	m := NewModel(Deps{
-		Config:     cfg,
-		ConfigPath: cfgPath,
-		Manager:    &fakeMonitor{},
-		SaveConfig: config.Save,
+		Controller: appctrl.New(appctrl.Options{
+			Config:     cfg,
+			ConfigPath: cfgPath,
+			SaveConfig: config.Save,
+		}),
+		Manager: &fakeMonitor{},
 		TestUploadURL: func(ctx context.Context, targetURL string, connectTimeout, readTimeout time.Duration) (uploader.ProbeResult, error) {
 			mu.Lock()
 			testedURLs = append(testedURLs, targetURL)
@@ -1012,10 +1005,12 @@ func TestHeaderThemeSwitchTogglesAndPersists(t *testing.T) {
 	cfg := config.Default()
 
 	m := NewModel(Deps{
-		Config:     cfg,
-		ConfigPath: cfgPath,
-		Manager:    &fakeMonitor{},
-		SaveConfig: config.Save,
+		Controller: appctrl.New(appctrl.Options{
+			Config:     cfg,
+			ConfigPath: cfgPath,
+			SaveConfig: config.Save,
+		}),
+		Manager: &fakeMonitor{},
 	})
 	driver := openHeadless(t, m)
 
@@ -1060,8 +1055,8 @@ func TestDashboardRemainingDirCountAndStatTooltips(t *testing.T) {
 	cfg.Listen.ReadPath = watchDir
 	cfg.Listen.AllowedExtensions = []string{".png", ".jpg", ".jpeg"}
 	m := NewModel(Deps{
-		Config:  cfg,
-		Manager: &fakeMonitor{},
+		Controller: appctrl.New(appctrl.Options{Config: cfg}),
+		Manager:    &fakeMonitor{},
 	})
 	driver := openHeadless(t, m)
 
@@ -1159,8 +1154,8 @@ func TestDashboardRecordFilterAndPagination(t *testing.T) {
 
 	mon := &fakeMonitor{records: records}
 	m := NewModel(Deps{
-		Config:  config.Default(),
-		Manager: mon,
+		Controller: appctrl.New(appctrl.Options{Config: config.Default(), Monitor: mon}),
+		Manager:    mon,
 	})
 	driver := openHeadlessSized(t, m, 1040, 1600)
 
@@ -1225,9 +1220,9 @@ func TestLogsTabPagination(t *testing.T) {
 	}
 
 	m := NewModel(Deps{
-		Config:    config.Default(),
-		Manager:   &fakeMonitor{},
-		LogBuffer: ring,
+		Controller: appctrl.New(appctrl.Options{Config: config.Default()}),
+		Manager:    &fakeMonitor{},
+		LogBuffer:  ring,
 	})
 	driver := openHeadlessSized(t, m, 1040, 1600)
 
@@ -1253,10 +1248,13 @@ func TestSettingsAllowedExtensionsConfirmModal(t *testing.T) {
 	mon := &fakeMonitor{}
 
 	m := NewModel(Deps{
-		Config:     cfg,
-		ConfigPath: cfgPath,
-		Manager:    mon,
-		SaveConfig: config.Save,
+		Controller: appctrl.New(appctrl.Options{
+			Config:     cfg,
+			ConfigPath: cfgPath,
+			Monitor:    mon,
+			SaveConfig: config.Save,
+		}),
+		Manager: mon,
 	})
 	driver := openHeadlessSized(t, m, 1040, 1200)
 
@@ -1302,8 +1300,8 @@ func TestDashboardUploadStatusButtonsAndJumpToSettings(t *testing.T) {
 
 	doneCh := make(chan struct{}, 2)
 	m := NewModel(Deps{
-		Config:  cfg,
-		Manager: &fakeMonitor{},
+		Controller: appctrl.New(appctrl.Options{Config: cfg}),
+		Manager:    &fakeMonitor{},
 		TestUploadURL: func(ctx context.Context, targetURL string, connectTimeout, readTimeout time.Duration) (uploader.ProbeResult, error) {
 			defer func() { doneCh <- struct{}{} }()
 			return uploader.ProbeResult{StatusCode: 200, Message: "连接成功：服务可用，接口存在（耗时 9ms）"}, nil
@@ -1348,9 +1346,9 @@ func TestDashboardStatCardsClickOpensFolders(t *testing.T) {
 
 	plat := &fakePlatform{}
 	m := NewModel(Deps{
-		Config:   cfg,
-		Manager:  &fakeMonitor{stats: service.Stats{Total: 6, Success: 3, Failed: 2, Error: 1}},
-		Platform: plat,
+		Controller: appctrl.New(appctrl.Options{Config: cfg}),
+		Manager:    &fakeMonitor{stats: service.Stats{Total: 6, Success: 3, Failed: 2, Error: 1}},
+		Platform:   plat,
 	})
 	driver := openHeadless(t, m)
 
@@ -1412,9 +1410,9 @@ func TestDashboardCopyDirectoryPathsAndToast(t *testing.T) {
 
 	plat := &fakePlatform{}
 	m := NewModel(Deps{
-		Config:   cfg,
-		Manager:  &fakeMonitor{},
-		Platform: plat,
+		Controller: appctrl.New(appctrl.Options{Config: cfg}),
+		Manager:    &fakeMonitor{},
+		Platform:   plat,
 	})
 	driver := openHeadless(t, m)
 
@@ -1483,9 +1481,9 @@ func TestDashboardCopyDirectoryPathsAndToast(t *testing.T) {
 	cfgEmpty.Listen.ReadPath = watchDir
 	cfgEmpty.Listen.BackPath = ""
 	mEmpty := NewModel(Deps{
-		Config:   cfgEmpty,
-		Manager:  &fakeMonitor{},
-		Platform: &fakePlatform{},
+		Controller: appctrl.New(appctrl.Options{Config: cfgEmpty}),
+		Manager:    &fakeMonitor{},
+		Platform:   &fakePlatform{},
 	})
 	driverEmpty := openHeadless(t, mEmpty)
 	if _, ok := findHitBounds(driverEmpty, "复制监听目录"); !ok {
@@ -1523,8 +1521,8 @@ func TestDarkModeSwitchThumbContrastsWithTrack(t *testing.T) {
 	cfg.App.DarkMode = true
 	cfg.Listen.ScanExistingOnStart = true
 	m := NewModel(Deps{
-		Config:  cfg,
-		Manager: &fakeMonitor{},
+		Controller: appctrl.New(appctrl.Options{Config: cfg}),
+		Manager:    &fakeMonitor{},
 	})
 	driver := openHeadless(t, m)
 
@@ -1572,10 +1570,10 @@ func TestDebugResultTextSelectionAndCustomButtonFocusRing(t *testing.T) {
 	pipeline := recognizer.NewPipeline(nil, bar, cfg, nil)
 
 	m := NewModel(Deps{
-		Config:   cfg,
-		Manager:  &fakeMonitor{},
-		Pipeline: pipeline,
-		Platform: &fakePlatform{pickedFile: imgPath},
+		Controller: appctrl.New(appctrl.Options{Config: cfg, Pipeline: pipeline}),
+		Manager:    &fakeMonitor{},
+		Pipeline:   pipeline,
+		Platform:   &fakePlatform{pickedFile: imgPath},
 	})
 	driver := openHeadless(t, m)
 
@@ -1707,9 +1705,9 @@ func TestVersionedDashboardAndLogsCacheSkipsRedundantSnapshots(t *testing.T) {
 	})
 
 	m := NewModel(Deps{
-		Config:    config.Default(),
-		Manager:   vm,
-		LogBuffer: ring,
+		Controller: appctrl.New(appctrl.Options{Config: config.Default(), Monitor: vm}),
+		Manager:    vm,
+		LogBuffer:  ring,
 	})
 	driver := openHeadless(t, m)
 

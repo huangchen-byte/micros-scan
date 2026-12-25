@@ -2,6 +2,7 @@ package uiapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -12,8 +13,8 @@ import (
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/inputnumber"
 
+	"micros-scan/internal/appctrl"
 	"micros-scan/internal/config"
-	"micros-scan/internal/recognizer/barcode"
 )
 
 type settingsCategory uint8
@@ -159,8 +160,8 @@ func (f *settingsForm) loadFromConfig(c *config.Config) {
 	f.logMaxAgeDays = float64(cp.Logging.MaxAgeDays)
 }
 
-func (f *settingsForm) toConfig() (*config.Config, error) {
-	next := config.Default()
+func (f *settingsForm) toConfig(base *config.Config) (*config.Config, error) {
+	next := base.Clone()
 	next.Listen.UploadURL = ""
 	next.Listen.UploadHost = strings.TrimSpace(f.uploadHost)
 	if rawPort := strings.TrimSpace(f.uploadPort); rawPort != "" {
@@ -373,58 +374,50 @@ func (m *Model) pickDirectoryAfterPaint(title string, target *string, errPrefix 
 }
 
 func (m *Model) saveSettings(resetDefault bool) {
-	next, err := m.settings.toConfig()
+	baseCfg := m.activeConfig()
+	next, err := m.settings.toConfig(baseCfg)
 	if err != nil {
 		m.setBanner("配置校验失败: "+err.Error(), true)
 		return
 	}
-	prevCfg := m.deps.Config
-	prevAutoStart := prevCfg != nil && prevCfg.App.AutoStart
-	autoStartChanged := prevCfg == nil || next.App.AutoStart != prevAutoStart
-	autoStartSynced := false
-	if autoStartChanged && m.deps.SetAutoStart != nil {
-		if err := m.deps.SetAutoStart(next.App.AutoStart); err != nil {
-			if resetDefault && prevCfg != nil {
-				m.settings.loadFromConfig(prevCfg)
-			} else {
-				m.settings.autoStart = prevAutoStart
+	applied, err := m.deps.Controller.ApplyConfig(next)
+	if err != nil {
+		var applyErr *appctrl.ApplyError
+		cur := m.activeConfig()
+		if errors.As(err, &applyErr) {
+			switch applyErr.Stage {
+			case appctrl.StageValidate:
+				m.setBanner("配置校验失败: "+applyErr.Err.Error(), true)
+			case appctrl.StageAutoStart:
+				if resetDefault && cur != nil {
+					m.settings.loadFromConfig(cur)
+				} else if cur != nil {
+					m.settings.autoStart = cur.App.AutoStart
+				}
+				m.setBanner("设置开机自动启动失败: "+applyErr.Err.Error(), true)
+			case appctrl.StageSave:
+				if resetDefault && cur != nil {
+					m.settings.loadFromConfig(cur)
+				} else if cur != nil {
+					m.settings.autoStart = cur.App.AutoStart
+				}
+				m.setBanner("保存配置文件失败: "+applyErr.Err.Error(), true)
+			default:
+				m.setBanner("保存配置文件失败: "+applyErr.Err.Error(), true)
 			}
-			m.setBanner("设置开机自动启动失败: "+err.Error(), true)
 			return
-		}
-		autoStartSynced = true
-	}
-	if err := m.deps.SaveConfig(m.deps.ConfigPath, next); err != nil {
-		if autoStartSynced {
-			_ = m.deps.SetAutoStart(prevAutoStart)
-			if resetDefault && prevCfg != nil {
-				m.settings.loadFromConfig(prevCfg)
-			} else {
-				m.settings.autoStart = prevAutoStart
-			}
 		}
 		m.setBanner("保存配置文件失败: "+err.Error(), true)
 		return
 	}
 
-	m.deps.Config = next
-	m.setDarkMode(next.App.DarkMode)
-	if m.deps.OnConfigChange != nil {
-		m.deps.OnConfigChange(next)
-	}
-	if m.deps.Pipeline != nil {
-		bar := barcode.NewRecognizer(next.Barcode.Formats, next.Barcode.TryHarder, nil)
-		m.deps.Pipeline.UpdateConfig(next, bar)
-	}
-	if m.deps.Manager != nil {
-		m.deps.Manager.UpdateConfig(next)
-		if m.deps.Manager.Running() && resetDefault {
-			m.setBanner("已恢复默认参数并保存；监听目录或并发线程调整将在下次重启监控后生效", false)
-			return
-		}
+	m.setDarkMode(applied.App.DarkMode)
+	if m.deps.Manager != nil && m.deps.Manager.Running() && resetDefault {
+		m.setBanner("已恢复默认参数并保存；监听目录或并发线程调整将在下次重启监控后生效", false)
+		return
 	}
 	if resetDefault {
-		m.setBanner("已恢复默认参数并保存至 "+m.deps.ConfigPath, false)
+		m.setBanner("已恢复默认参数并保存至 "+m.deps.Controller.ConfigPath(), false)
 		return
 	}
 	if m.bannerIsErr {

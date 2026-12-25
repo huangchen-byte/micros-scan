@@ -169,6 +169,7 @@ func (m *Model) updateDashboardRecordsCache(records []service.TaskRecord, versio
 }
 
 func (m *Model) renderDashboard() {
+	cfg := m.activeConfig()
 	var stats service.Stats
 	running := false
 	if m.deps.Manager != nil {
@@ -214,13 +215,13 @@ func (m *Model) renderDashboard() {
 						Title:       "监听目录",
 						Description: "📌扫描仪落盘图片的监控路径",
 					},
-					m.deps.Config.Listen.ReadPath,
+					cfg.Listen.ReadPath,
 					settingPathOptions{
 						ButtonText: "打开监听目录",
 						EmptyText:  "未配置",
 						AllowCopy:  true,
 						OnPick: func() {
-							if err := m.deps.Platform.OpenFolder(m.deps.Config.Listen.ReadPath); err != nil {
+							if err := m.deps.Platform.OpenFolder(cfg.Listen.ReadPath); err != nil {
 								m.setBanner("打开监听目录失败: "+err.Error(), true)
 							}
 						},
@@ -236,13 +237,13 @@ func (m *Model) renderDashboard() {
 						Title:       "备份目录",
 						Description: "处理后按结果加前缀归档的路径",
 					},
-					m.deps.Config.Listen.BackPath,
+					cfg.Listen.BackPath,
 					settingPathOptions{
 						ButtonText: "打开备份目录",
 						EmptyText:  "未配置（处理后直接删除）",
 						AllowCopy:  true,
 						OnPick: func() {
-							if err := m.deps.Platform.OpenFolder(m.deps.Config.Listen.BackPath); err != nil {
+							if err := m.deps.Platform.OpenFolder(cfg.Listen.BackPath); err != nil {
 								m.setBanner("打开备份目录失败: "+err.Error(), true)
 							}
 						},
@@ -262,17 +263,17 @@ func (m *Model) renderDashboard() {
 		ui.Row().FillWidth().Gap(10).Children(func() {
 			renderStatCard("总处理", "本次运行期间已处理完成的图片总数（上传成功 + 上传失败 + 识别异常）。", stats.Total, ui.PageTheme().Foreground, nil)
 			renderStatCard("上传成功", "识别出二维码或条码，且成功上传至远程接口的图片数量。", stats.Success, ui.PageTheme().Success, func() {
-				m.openDashboardDir(m.deps.Config.Listen.BackPath, "上传成功目录", true)
+				m.openDashboardDir(cfg.Listen.BackPath, "上传成功目录", true)
 			})
-			renderStatCard("上传失败", "已识别出编码，但远程接口上传失败的图片数量（可在下方记录中重试）。", stats.Failed, ui.PageTheme().Danger, func() {
-				m.openDashboardDir(service.ArchiveDir(m.deps.Config.Listen.BackPath, service.StatusFailed), "上传失败目录", true)
+			renderStatCard("上传失败", "已识别出编码，但远程接口上传失败的图片数量（原图已归档至备份目录 upload_error 子目录）。", stats.Failed, ui.PageTheme().Danger, func() {
+				m.openDashboardDir(service.ArchiveDir(cfg.Listen.BackPath, service.StatusFailed), "上传失败目录", true)
 			})
 			renderStatCard("识别异常", "图片读取失败、解析异常或未识别到二维码与条码的图片数量。", stats.Error, ui.PageTheme().Danger, func() {
-				m.openDashboardDir(service.ArchiveDir(m.deps.Config.Listen.BackPath, service.StatusError), "识别异常目录", true)
+				m.openDashboardDir(service.ArchiveDir(cfg.Listen.BackPath, service.StatusError), "识别异常目录", true)
 			})
 			renderStatCard("队列待处理", "已进入内存处理队列、等待或正在被 Worker 识别上传的图片数量。", stats.InQueue, ui.PageTheme().Foreground, nil)
 			renderStatCard("目录剩余", "当前监听目录中剩余的、符合允许扩展名的待处理图片文件数量。", dirRemaining, ui.PageTheme().Foreground, func() {
-				m.openDashboardDir(m.deps.Config.Listen.ReadPath, "监听目录", false)
+				m.openDashboardDir(cfg.Listen.ReadPath, "监听目录", false)
 			})
 		})
 
@@ -329,8 +330,9 @@ func (m *Model) renderDashboard() {
 }
 
 func (m *Model) renderUploadStatusRow() {
+	cfg := m.activeConfig()
 	testBusy, testHasRes, testOK, testMsg := m.snapshotUploadTestState()
-	hasURL := m.deps.Config != nil && strings.TrimSpace(m.deps.Config.Listen.EffectiveUploadURL()) != ""
+	hasURL := cfg != nil && strings.TrimSpace(cfg.Listen.EffectiveUploadURL()) != ""
 
 	settingRow(
 		settingRowMeta{
@@ -381,14 +383,15 @@ func (m *Model) engineSummaryText() string {
 	if m.deps.Pipeline != nil && m.deps.Pipeline.QR() != nil {
 		qrMsg = m.deps.Pipeline.QR().StatusMessage()
 	}
-	return fmt.Sprintf("识别引擎: %s | 轮询间隔: %dms", qrMsg, m.deps.Config.Listen.PollIntervalMS)
+	return fmt.Sprintf("识别引擎: %s | 轮询间隔: %dms", qrMsg, m.activeConfig().Listen.PollIntervalMS)
 }
 
 func (m *Model) listenDirRemainingCount() int64 {
-	if m.deps.Config == nil {
+	cfg := m.activeConfig()
+	if cfg == nil {
 		return 0
 	}
-	dir := strings.TrimSpace(m.deps.Config.Listen.ReadPath)
+	dir := strings.TrimSpace(cfg.Listen.ReadPath)
 	if dir == "" {
 		m.dirCount.mu.Lock()
 		m.dirCount.dir = ""
@@ -398,7 +401,7 @@ func (m *Model) listenDirRemainingCount() int64 {
 		m.dirCount.mu.Unlock()
 		return 0
 	}
-	exts := append([]string(nil), m.deps.Config.Listen.AllowedExtensions...)
+	exts := append([]string(nil), cfg.Listen.AllowedExtensions...)
 	extKey := strings.Join(exts, ",")
 
 	m.dirCount.mu.Lock()

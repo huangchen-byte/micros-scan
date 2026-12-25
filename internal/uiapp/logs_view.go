@@ -89,7 +89,7 @@ func (m *Model) renderLogsView() {
 					m.clearErrorBanner()
 				}
 				if ui.Button("打开日志目录").Outline().Clicked() {
-					if err := m.deps.Platform.OpenFolder(m.deps.Config.Logging.Dir); err != nil {
+					if err := m.deps.Platform.OpenFolder(m.activeConfig().Logging.Dir); err != nil {
 						m.setBanner("打开日志目录失败: "+err.Error(), true)
 					}
 				}

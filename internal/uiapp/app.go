@@ -15,10 +15,10 @@ import (
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/pagination"
 
+	"micros-scan/internal/appctrl"
 	"micros-scan/internal/config"
 	"micros-scan/internal/logging"
 	"micros-scan/internal/recognizer"
-	"micros-scan/internal/recognizer/barcode"
 	"micros-scan/internal/service"
 	"micros-scan/internal/uploader"
 	"micros-scan/internal/version"
@@ -41,7 +41,14 @@ type MonitorService interface {
 	Stop()
 	UpdateConfig(cfg *config.Config)
 	Snapshot() ([]service.TaskRecord, service.Stats)
-	RetryRecord(id string) error
+}
+
+// ConfigController defines the authoritative configuration and commit operations required by the UI.
+type ConfigController interface {
+	Config() *config.Config
+	ConfigPath() string
+	ApplyConfig(next *config.Config) (*config.Config, error)
+	SetDarkMode(dark bool) (*config.Config, error)
 }
 
 // HTTPController defines the local HTTP debug server operations required by the UI.
@@ -54,19 +61,15 @@ type HTTPController interface {
 
 // Deps holds all runtime dependencies injected into the UI Model.
 type Deps struct {
-	Config         *config.Config
-	ConfigPath     string
-	Manager        MonitorService
-	Pipeline       *recognizer.Pipeline
-	HTTP           HTTPController
-	LogBuffer      *logging.RingBuffer
-	Platform       PlatformOps
-	SaveConfig     func(path string, cfg *config.Config) error
-	SetAutoStart   func(enabled bool) error
-	TestUploadURL  func(ctx context.Context, targetURL string, connectTimeout, readTimeout time.Duration) (uploader.ProbeResult, error)
-	OnConfigChange func(cfg *config.Config)
-	OnInvalidate   func()
-	AppVersion     string
+	Controller    ConfigController
+	Manager       MonitorService
+	Pipeline      *recognizer.Pipeline
+	HTTP          HTTPController
+	LogBuffer     *logging.RingBuffer
+	Platform      PlatformOps
+	TestUploadURL func(ctx context.Context, targetURL string, connectTimeout, readTimeout time.Duration) (uploader.ProbeResult, error)
+	OnInvalidate  func()
+	AppVersion    string
 }
 
 type uploadTestState struct {
@@ -125,17 +128,16 @@ func NewModel(deps ...Deps) *Model {
 	if len(deps) > 0 {
 		d = deps[0]
 	}
-	if d.Config == nil {
-		d.Config = config.Default()
+	if d.Controller == nil {
+		d.Controller = appctrl.New(appctrl.Options{
+			Config:   config.Default(),
+			Monitor:  d.Manager,
+			Pipeline: d.Pipeline,
+		})
 	}
-	if d.ConfigPath == "" {
-		d.ConfigPath = config.DefaultConfigPath()
-	}
+	cfg := d.Controller.Config()
 	if d.Platform == nil {
 		d.Platform = NativePlatformOps{}
-	}
-	if d.SaveConfig == nil {
-		d.SaveConfig = config.Save
 	}
 	if d.TestUploadURL == nil {
 		d.TestUploadURL = uploader.TestEndpoint
@@ -144,8 +146,7 @@ func NewModel(deps ...Deps) *Model {
 		d.LogBuffer = logging.NewRingBuffer(200)
 	}
 	if d.Pipeline == nil {
-		bar := barcode.NewRecognizer(d.Config.Barcode.Formats, d.Config.Barcode.TryHarder, nil)
-		d.Pipeline = recognizer.NewPipeline(nil, bar, d.Config, nil)
+		d.Pipeline = recognizer.NewPipeline(nil, nil, cfg, nil)
 	}
 
 	appVer := strings.TrimSpace(d.AppVersion)
@@ -161,8 +162,8 @@ func NewModel(deps ...Deps) *Model {
 		deps:         d,
 		appVersion:   appVer,
 		activeTab:    TabDashboard,
-		darkMode:     d.Config.App.DarkMode,
-		theme:        themeForMode(d.Config.App.DarkMode),
+		darkMode:     cfg.App.DarkMode,
+		theme:        themeForMode(cfg.App.DarkMode),
 		recordsPager: pagination.State{Page: 1, PageSize: defaultListPageSize},
 		debug: debugState{
 			mode:       debugModePipeline,
@@ -181,8 +182,12 @@ func NewModel(deps ...Deps) *Model {
 	}
 	m.debug.initControls()
 	m.settings.initControls()
-	m.settings.loadFromConfig(d.Config)
+	m.settings.loadFromConfig(cfg)
 	return m
+}
+
+func (m *Model) activeConfig() *config.Config {
+	return m.deps.Controller.Config()
 }
 
 func (m *Model) setBanner(msg string, isErr bool) {
@@ -225,14 +230,15 @@ func (m *Model) copyPathToClipboard(path, label string) {
 }
 
 func (m *Model) missingRequiredMonitorFields() []string {
-	if m.deps.Config == nil {
+	cfg := m.activeConfig()
+	if cfg == nil {
 		return []string{"监听目录", "远程上传地址"}
 	}
 	var missing []string
-	if strings.TrimSpace(m.deps.Config.Listen.ReadPath) == "" {
+	if strings.TrimSpace(cfg.Listen.ReadPath) == "" {
 		missing = append(missing, "监听目录")
 	}
-	if strings.TrimSpace(m.deps.Config.Listen.EffectiveUploadURL()) == "" {
+	if strings.TrimSpace(cfg.Listen.EffectiveUploadURL()) == "" {
 		missing = append(missing, "远程上传地址")
 	}
 	return missing
@@ -332,16 +338,7 @@ func (m *Model) setDarkMode(dark bool) {
 func (m *Model) applyThemeFromToggle() {
 	m.theme = themeForMode(m.darkMode)
 	m.settings.darkMode = m.darkMode
-	if m.deps.Config != nil {
-		next := m.deps.Config.Clone()
-		next.App.DarkMode = m.darkMode
-		if err := m.deps.SaveConfig(m.deps.ConfigPath, next); err == nil {
-			m.deps.Config = next
-			if m.deps.OnConfigChange != nil {
-				m.deps.OnConfigChange(next)
-			}
-		}
-	}
+	_, _ = m.deps.Controller.SetDarkMode(m.darkMode)
 	if m.deps.OnInvalidate != nil {
 		m.deps.OnInvalidate()
 	}
