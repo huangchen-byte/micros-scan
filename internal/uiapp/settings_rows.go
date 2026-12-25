@@ -41,6 +41,10 @@ func isAutoStartEnabled(m *Model) bool {
 	return m.settings.autoStart
 }
 
+func isHTTPEnabled(m *Model) bool {
+	return m.settings.httpEnabled
+}
+
 var settingsRegistry = []settingItemDesc{
 	// Listen & Upload: main
 	{
@@ -399,6 +403,7 @@ var settingsRegistry = []settingItemDesc{
 		category: settingsCatHTTP,
 		group:    settingsGroupHTTPDetail,
 		keywords: "监听地址 127.0.0.1 host http 调试",
+		visible:  isHTTPEnabled,
 		render: func(m *Model, changed *bool) {
 			if settingTextRow(
 				settingRowMeta{
@@ -417,6 +422,7 @@ var settingsRegistry = []settingItemDesc{
 		category: settingsCatHTTP,
 		group:    settingsGroupHTTPDetail,
 		keywords: "监听端口 51706 port http 调试",
+		visible:  isHTTPEnabled,
 		render: func(m *Model, changed *bool) {
 			if settingNumberRow(
 				settingRowMeta{
@@ -434,6 +440,7 @@ var settingsRegistry = []settingItemDesc{
 		category: settingsCatHTTP,
 		group:    settingsGroupHTTPDetail,
 		keywords: "上下文路径 scan-config 前缀 context http",
+		visible:  isHTTPEnabled,
 		render: func(m *Model, changed *bool) {
 			if settingTextRow(
 				settingRowMeta{
@@ -452,6 +459,7 @@ var settingsRegistry = []settingItemDesc{
 		category: settingsCatHTTP,
 		group:    settingsGroupHTTPDetail,
 		keywords: "单图上限 MB 大小 限制 http",
+		visible:  isHTTPEnabled,
 		render: func(m *Model, changed *bool) {
 			if settingNumberRow(
 				settingRowMeta{

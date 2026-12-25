@@ -174,48 +174,38 @@ func (m *Model) renderDebugView() {
 		}
 
 		if m.debug.mode == debugModeQRRegion || m.debug.mode == debugModeBarcode {
-			debugRows = append(debugRows,
-				func() {
-					settingNumberRow(
-						settingRowMeta{
-							Title:       "裁剪起点 X (px)",
-							Description: "识别区域左上角横坐标，范围 0 至 10000 px。",
-						},
-						m.debug.numCropX,
-						&m.debug.cropX,
-					)
-				},
-				func() {
-					settingNumberRow(
-						settingRowMeta{
-							Title:       "裁剪起点 Y (px)",
-							Description: "识别区域左上角纵坐标，范围 0 至 10000 px。",
-						},
-						m.debug.numCropY,
-						&m.debug.cropY,
-					)
-				},
-				func() {
-					settingNumberRow(
-						settingRowMeta{
-							Title:       "裁剪宽度 (px)",
-							Description: "裁剪区域宽度，0 表示使用完整图片宽度，默认 600 px。",
-						},
-						m.debug.numCropWidth,
-						&m.debug.cropWidth,
-					)
-				},
-				func() {
-					settingNumberRow(
-						settingRowMeta{
-							Title:       "裁剪高度 (px)",
-							Description: "裁剪区域高度，0 表示使用完整图片高度，默认 650 px。",
-						},
-						m.debug.numCropHeight,
-						&m.debug.cropHeight,
-					)
-				},
-			)
+			debugRows = append(debugRows, func() {
+				settingBlockRow(
+					settingRowMeta{
+						Title:       "裁剪区域 (px)",
+						Description: "识别区域左上角坐标 (X, Y) 与宽高（宽度/高度为 0 表示使用完整尺寸，默认 600×650 px）。",
+					},
+					func() {
+						ui.Column().FillWidth().Gap(8).Children(func() {
+							ui.Row().FillWidth().Items(ui.Center).Gap(16).Children(func() {
+								ui.Row().Grow(1).Basis(0).Items(ui.Center).Gap(8).Children(func() {
+									ui.Text("起点 X").FontSize(12).Muted().Width(42)
+									m.debug.numCropX.View("裁剪起点 X (px)", &m.debug.cropX).Width(settingNumberWidth)
+								})
+								ui.Row().Grow(1).Basis(0).Items(ui.Center).Gap(8).Children(func() {
+									ui.Text("起点 Y").FontSize(12).Muted().Width(42)
+									m.debug.numCropY.View("裁剪起点 Y (px)", &m.debug.cropY).Width(settingNumberWidth)
+								})
+							})
+							ui.Row().FillWidth().Items(ui.Center).Gap(16).Children(func() {
+								ui.Row().Grow(1).Basis(0).Items(ui.Center).Gap(8).Children(func() {
+									ui.Text("宽度").FontSize(12).Muted().Width(42)
+									m.debug.numCropWidth.View("裁剪宽度 (px)", &m.debug.cropWidth).Width(settingNumberWidth)
+								})
+								ui.Row().Grow(1).Basis(0).Items(ui.Center).Gap(8).Children(func() {
+									ui.Text("高度").FontSize(12).Muted().Width(42)
+									m.debug.numCropHeight.View("裁剪高度 (px)", &m.debug.cropHeight).Width(settingNumberWidth)
+								})
+							})
+						})
+					},
+				)
+			})
 		}
 
 		debugRows = append(debugRows, func() {
