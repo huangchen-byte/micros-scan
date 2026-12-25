@@ -805,7 +805,7 @@ func TestCustomTitlebarLayoutAndWindowControls(t *testing.T) {
 		Height:         700,
 		WindowMode:     app.WindowCustomTitlebar,
 		TitlebarHeight: TitlebarHeight,
-		WindowControls: WindowControlsStyle,
+		WindowControls: m.WindowControlsStyle,
 	}), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1803,12 +1803,12 @@ func TestVersionedDashboardAndLogsCacheSkipsRedundantSnapshots(t *testing.T) {
 	if !hasText(driver, "初始日志记录") {
 		t.Fatal("expected initial log entry rendered")
 	}
-	v1 := m.logs.cachedVersion
+	v1 := m.logs.cache.version
 	if err := driver.Paint(); err != nil {
 		t.Fatal(err)
 	}
-	if m.logs.cachedVersion != v1 {
-		t.Fatalf("expected cached log version %d unchanged across idle repaint, got %d", v1, m.logs.cachedVersion)
+	if m.logs.cache.version != v1 {
+		t.Fatalf("expected cached log version %d unchanged across idle repaint, got %d", v1, m.logs.cache.version)
 	}
 	ring.Append(logging.Entry{
 		Time:    time.Now(),
@@ -1819,7 +1819,7 @@ func TestVersionedDashboardAndLogsCacheSkipsRedundantSnapshots(t *testing.T) {
 	if err := driver.Paint(); err != nil {
 		t.Fatal(err)
 	}
-	if !hasText(driver, "新增日志记录") || m.logs.cachedVersion <= v1 {
+	if !hasText(driver, "新增日志记录") || m.logs.cache.version <= v1 {
 		t.Fatal("expected appended log entry rendered and cachedVersion advanced")
 	}
 }

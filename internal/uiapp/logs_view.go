@@ -13,17 +13,16 @@ import (
 
 var logFilterLevels = []string{"ALL", "DEBUG", "INFO", "WARN", "ERROR"}
 
+type logFilterKey struct {
+	level   string
+	keyword string
+}
+
 type logsState struct {
 	levelFilter string
 	keyword     string
 	pager       pagination.State
-
-	cacheReady    bool
-	cachedVersion uint64
-	cachedLevel   string
-	cachedKeyword string
-	cachedIndexed []indexedLog
-	cachedTitle   string
+	cache       versionedListCache[indexedLog, logFilterKey]
 }
 
 type indexedLog struct {
@@ -36,10 +35,8 @@ func (m *Model) refreshLogsCache() {
 	if m.deps.LogBuffer != nil {
 		ver = m.deps.LogBuffer.Version()
 	}
-	if m.logs.cacheReady &&
-		m.logs.cachedVersion == ver &&
-		m.logs.cachedLevel == m.logs.levelFilter &&
-		m.logs.cachedKeyword == m.logs.keyword {
+	key := logFilterKey{level: m.logs.levelFilter, keyword: m.logs.keyword}
+	if m.logs.cache.IsValid(ver, key) {
 		return
 	}
 
@@ -57,30 +54,27 @@ func (m *Model) refreshLogsCache() {
 	if m.deps.LogBuffer != nil {
 		entries = m.deps.LogBuffer.Snapshot(minLevel, m.logs.keyword, true)
 	}
-	prevCount := len(m.logs.cachedIndexed)
-	indexed := m.logs.cachedIndexed[:0]
+	prevCount := len(m.logs.cache.items)
+	indexed := m.logs.cache.items[:0]
 	for i, e := range entries {
 		indexed = append(indexed, indexedLog{idx: i, entry: e})
 	}
-	if !m.logs.cacheReady || prevCount != len(indexed) {
-		m.logs.cachedTitle = fmt.Sprintf("实时日志 (%d 条)", len(indexed))
+	title := m.logs.cache.title
+	if !m.logs.cache.ready || prevCount != len(indexed) {
+		title = fmt.Sprintf("实时日志 (%d 条)", len(indexed))
 	}
-	m.logs.cacheReady = true
-	m.logs.cachedVersion = ver
-	m.logs.cachedLevel = m.logs.levelFilter
-	m.logs.cachedKeyword = m.logs.keyword
-	m.logs.cachedIndexed = indexed
+	m.logs.cache.Store(ver, key, indexed, title)
 }
 
 func (m *Model) renderLogsView() {
 	m.refreshLogsCache()
-	indexed := m.logs.cachedIndexed
+	indexed := m.logs.cache.items
 	pageLogs, currentPage, _ := paginateSlice(indexed, m.logs.pager.Page, m.logs.pager.PageSize)
 	m.logs.pager.Page = currentPage
 
 	ui.Column().FillWidth().Gap(settingSectionGap).Children(func() {
 		settingSectionWithExtra(
-			m.logs.cachedTitle,
+			m.logs.cache.title,
 			"展示带 trace_id 的处理日志，支持自定义每页展示条数；完整滚动日志同步写入本地日志目录",
 			func() {
 				if ui.Button("清空视图").Outline().Clicked() {

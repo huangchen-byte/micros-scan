@@ -7,32 +7,14 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
-	"github.com/vivaui/viva/ui/pagination"
 
 	"micros-scan/internal/service"
 )
 
-const defaultListPageSize = 10
-
-var listPageSizeOptions = []int{10, 20, 50, 100}
-
-var zhPaginationLabels = pagination.Labels{
-	Previous: "上一页",
-	Next:     "下一页",
-	Total:    "共",
-	GoTo:     "跳至页码",
-	PerPage:  "每页条数",
-}
-
 type dashboardRecordsCache struct {
-	versioned  bool
-	version    uint64
-	hasTitle   bool
-	filter     string
+	versionedListCache[service.TaskRecord, string]
 	allCount   int
 	matchCount int
-	filtered   []service.TaskRecord
-	title      string
 }
 
 var dashboardRecordFilters = []string{
@@ -55,83 +37,8 @@ func dashboardRecordFilterLabel(v string) string {
 	}
 }
 
-func paginateSlice[T any](items []T, page, pageSize int) ([]T, int, int) {
-	if pageSize <= 0 {
-		pageSize = defaultListPageSize
-	}
-	totalPages := max((len(items)+pageSize-1)/pageSize, 1)
-	if page < 1 {
-		page = 1
-	}
-	if page > totalPages {
-		page = totalPages
-	}
-	start := (page - 1) * pageSize
-	if start >= len(items) {
-		return nil, page, totalPages
-	}
-	end := min(start+pageSize, len(items))
-	return items[start:end], page, totalPages
-}
-
-func renderPaginationFooter(label string, pager *pagination.State, total int) {
-	if total <= 0 {
-		return
-	}
-	if pager.PageSize <= 0 {
-		pager.PageSize = defaultListPageSize
-	}
-	prevSize := pager.PageSize
-	prevPage := max(pager.Page, 1)
-
-	ui.Row().
-		FillWidth().
-		PadX(settingRowPadX).
-		PadY(10).
-		Items(ui.Center).
-		Gap(12).
-		Children(func() {
-			ui.Text(fmt.Sprintf("共 %d 条", total)).FontSize(settingDescFontSize).Muted().Shrink(0)
-			ui.Spacer()
-			pagination.View(label, pager, pagination.Spec{
-				Total:     total,
-				ShowTotal: false,
-				Labels:    zhPaginationLabels,
-			})
-			if ui.Select(
-				&pager.PageSize,
-				listPageSizeOptions,
-				func(v int) string { return fmt.Sprintf("%d 条/页", v) },
-			).Width(104).Label(label + "每页条数").Changed() {
-				first := (prevPage - 1) * prevSize
-				totalPages := max((total+pager.PageSize-1)/pager.PageSize, 1)
-				pager.Page = min(first/pager.PageSize+1, totalPages)
-			}
-		})
-}
-
-func renderSuccessPill(label string) {
-	theme := ui.PageTheme()
-	bg := theme.Success
-	if theme.Background.Red < 0.5 {
-		bg.Alpha = 0.20
-	} else {
-		bg.Alpha = 0.12
-	}
-	ui.Row().
-		PadX(9).
-		PadY(2).
-		Radius(gfx.RadiusFull).
-		Background(bg).
-		Items(ui.Center).
-		Shrink(0).
-		Children(func() {
-			ui.Text(label).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(theme.Success)
-		})
-}
-
 func (m *Model) updateDashboardRecordsCache(records []service.TaskRecord, version uint64, versioned bool) {
-	filtered := m.recordsCache.filtered[:0]
+	filtered := m.recordsCache.items[:0]
 	if m.recordStatusFilter == "" {
 		filtered = append(filtered, records...)
 	} else {
@@ -143,23 +50,21 @@ func (m *Model) updateDashboardRecordsCache(records []service.TaskRecord, versio
 	}
 	allCount := len(records)
 	matchCount := len(filtered)
-	if !m.recordsCache.hasTitle ||
+	title := m.recordsCache.title
+	if title == "" ||
 		m.recordsCache.allCount != allCount ||
 		m.recordsCache.matchCount != matchCount ||
-		m.recordsCache.filter != m.recordStatusFilter {
+		m.recordsCache.key != m.recordStatusFilter {
 		if m.recordStatusFilter != "" {
-			m.recordsCache.title = fmt.Sprintf("最近处理记录 (%d / %d)", matchCount, allCount)
+			title = fmt.Sprintf("最近处理记录 (%d / %d)", matchCount, allCount)
 		} else {
-			m.recordsCache.title = fmt.Sprintf("最近处理记录 (%d)", allCount)
+			title = fmt.Sprintf("最近处理记录 (%d)", allCount)
 		}
-		m.recordsCache.hasTitle = true
 	}
-	m.recordsCache.versioned = versioned
-	m.recordsCache.version = version
-	m.recordsCache.filter = m.recordStatusFilter
+	m.recordsCache.Store(version, m.recordStatusFilter, filtered, title)
+	m.recordsCache.ready = versioned
 	m.recordsCache.allCount = allCount
 	m.recordsCache.matchCount = matchCount
-	m.recordsCache.filtered = filtered
 }
 
 func (m *Model) renderDashboard() {
@@ -170,7 +75,7 @@ func (m *Model) renderDashboard() {
 		running = m.deps.Manager.Running()
 		ver, st := m.deps.Manager.RecordsVersion()
 		stats = st
-		if !m.recordsCache.versioned || m.recordsCache.version != ver || m.recordsCache.filter != m.recordStatusFilter {
+		if !m.recordsCache.IsValid(ver, m.recordStatusFilter) {
 			records, snapStats := m.deps.Manager.Snapshot()
 			stats = snapStats
 			m.updateDashboardRecordsCache(records, ver, true)
@@ -266,7 +171,7 @@ func (m *Model) renderDashboard() {
 		})
 
 		// Section 2: Recent task records
-		filteredRecords := m.recordsCache.filtered
+		filteredRecords := m.recordsCache.items
 		totalRecords := m.recordsCache.allCount
 		pageRecords, currentPage, _ := paginateSlice(filteredRecords, m.recordsPager.Page, m.recordsPager.PageSize)
 		m.recordsPager.Page = currentPage
