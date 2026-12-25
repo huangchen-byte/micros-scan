@@ -75,6 +75,7 @@ type Controller struct {
 	logger   *slog.Logger
 	qrRec    *qrengine.Recognizer
 	pipeline *recognizer.Pipeline
+	up       *uploader.HTTPUploader
 	mgr      *service.Manager
 	monitor  MonitorUpdater
 	httpSrv  *httpserver.Server
@@ -161,6 +162,7 @@ func Open(customConfigPath string) (*Controller, error) {
 		logger:           logger,
 		qrRec:            qrRec,
 		pipeline:         pipeline,
+		up:               up,
 		mgr:              mgr,
 		monitor:          mgr,
 		httpSrv:          httpSrv,
@@ -352,6 +354,9 @@ func (c *Controller) Shutdown() {
 	}
 	if c.mgr != nil {
 		c.mgr.Stop()
+	}
+	if c.up != nil {
+		c.up.Close()
 	}
 	if c.qrRec != nil {
 		_ = c.qrRec.Close()

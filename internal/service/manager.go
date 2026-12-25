@@ -439,7 +439,16 @@ func (m *Manager) processItem(ctx context.Context, item taskItem) {
 	readTimeout := time.Duration(cfg.Listen.ReadTimeoutMS) * time.Millisecond
 
 	uploadURL := cfg.Listen.EffectiveUploadURL()
-	if err := m.uploader.UploadWithRetry(ctx, uploadURL, rawBytes, uploadFileName, cfg.Listen.RemoteSavePath, connTimeout, readTimeout, cfg.Listen.UploadRetryCount, log); err != nil {
+	if err := m.uploader.Upload(ctx, uploader.UploadRequest{
+		URL:            uploadURL,
+		RawImage:       rawBytes,
+		FileName:       uploadFileName,
+		RemoteSavePath: cfg.Listen.RemoteSavePath,
+		ConnectTimeout: connTimeout,
+		ReadTimeout:    readTimeout,
+		RetryCount:     cfg.Listen.UploadRetryCount,
+		Logger:         log,
+	}); err != nil {
 		log.Error("文件上传失败", slog.String("file", origName), slog.Any("error", err))
 		rec.Status = StatusFailed
 		rec.ErrorMsg = err.Error()
