@@ -2,7 +2,7 @@ package version
 
 import "strings"
 
-const defaultTag = "v1.0.7"
+const defaultTag = "v1.0.8"
 
 // Tag holds the build-time release tag injected via -ldflags "-X micros-scan/internal/version.Tag=...".
 // Left uninitialized so garble -literals does not rewrite it before linking.

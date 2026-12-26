@@ -11,8 +11,8 @@ func TestDisplay(t *testing.T) {
 		tag  string
 		want string
 	}{
-		{name: "default fallback", tag: "", want: "v1.0.7"},
-		{name: "whitespace fallback", tag: "   ", want: "v1.0.7"},
+		{name: "default fallback", tag: "", want: "v1.0.8"},
+		{name: "whitespace fallback", tag: "   ", want: "v1.0.8"},
 		{name: "lowercase v tag", tag: "v1.2.3", want: "v1.2.3"},
 		{name: "uppercase V tag", tag: "V1.2.3", want: "v1.2.3"},
 		{name: "without v prefix", tag: "1.2.3", want: "v1.2.3"},
