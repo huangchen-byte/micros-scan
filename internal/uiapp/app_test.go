@@ -22,6 +22,7 @@ import (
 	"github.com/makiuchi-d/gozxing/oned"
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/style"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
 
@@ -2023,5 +2024,73 @@ func TestSettingsResetRequiresInlineConfirmation(t *testing.T) {
 	clickExactControl(t, driver, "确认恢复默认")
 	if mon.updatedCfg == nil || mon.updatedCfg.Listen.UploadHost != "" {
 		t.Fatalf("expected confirmed reset to clear upload host, got %+v", mon.updatedCfg)
+	}
+}
+
+func TestDangerButtonSolidRedAndEngineTypePillAndShortTIDCopy(t *testing.T) {
+	// 1. Verify Danger button recipe produces solid red fill with white text in light and dark themes.
+	for _, dark := range []bool{false, true} {
+		look := microsButtonRecipe(themeForMode(dark), style.VariantDanger, gfx.State{})
+		if !look.Filled || look.Background != gfx.RGB(220, 38, 38) || look.Foreground != gfx.RGB(255, 255, 255) {
+			t.Fatalf("dark=%v: expected solid red danger button with white ink, got %+v", dark, look)
+		}
+	}
+
+	// 2. Verify unexpanded record rows show 二维码/一维码 pills and compact expanded detail.
+	mon := &fakeMonitor{
+		stats: service.Stats{Total: 2, Success: 2},
+		records: []service.TaskRecord{
+			{ID: "q1", TraceID: "6576dcca39aab97a", FileName: "qr.jpg", RecognizedCode: "QR-01", Engine: "qrcode", Status: service.StatusSuccess, DurationMS: 21, Timestamp: time.Now()},
+			{ID: "b1", TraceID: "abcdef1234567890", FileName: "bar.png", RecognizedCode: "123_B", Engine: "barcode", Status: service.StatusSuccess, DurationMS: 18, Timestamp: time.Now()},
+		},
+	}
+	ring := logging.NewRingBuffer(10)
+	ring.Append(logging.Entry{Time: time.Now(), Level: slog.LevelInfo, TraceID: "6576dcca39aab97a", Message: "上传成功"})
+	plat := &fakePlatform{}
+
+	m := NewModel(Deps{
+		Controller: appctrl.New(appctrl.Options{Config: config.Default(), Monitor: mon}),
+		Manager:    mon,
+		LogBuffer:  ring,
+		Platform:   plat,
+	})
+	driver := openHeadlessSized(t, m, 760, 900)
+
+	if !hasText(driver, "二维码") || !hasText(driver, "一维码") {
+		t.Fatal("expected unexpanded record rows to display 二维码 and 一维码 pills")
+	}
+
+	// Verify 760x520 stat cards are arranged symmetrically as 3 + 3 rows.
+	rowYs := map[int]int{}
+	for _, lbl := range []string{"总处理说明", "打开上传成功目录", "打开上传失败目录", "打开识别异常目录", "队列待处理说明", "打开目录剩余目录"} {
+		r, ok := findHitBounds(driver, lbl)
+		if !ok {
+			t.Fatalf("missing stat card hit %q", lbl)
+		}
+		rowYs[int(r.Y)]++
+	}
+	if len(rowYs) != 2 {
+		t.Fatalf("expected 2 rows (3+3) at 760x520, got row Y counts: %v", rowYs)
+	}
+	for y, cnt := range rowYs {
+		if cnt != 3 {
+			t.Fatalf("expected 3 cards in row Y=%d at 760x520, got %d (%v)", y, cnt, rowYs)
+		}
+	}
+
+	// 3. Verify logs show 8-char TraceID without brackets and copy icon copies full 16-char TID without expanding.
+	clickExactControl(t, driver, "实时日志")
+	if !hasText(driver, "6576dcca") {
+		t.Fatal("expected 8-char short trace ID 6576dcca visible")
+	}
+	if hasText(driver, "[6576dcca") {
+		t.Fatal("expected brackets removed around short trace ID")
+	}
+	clickExactControl(t, driver, "复制TID:0")
+	if len(plat.copiedTexts) != 1 || plat.copiedTexts[0] != "6576dcca39aab97a" {
+		t.Fatalf("expected full trace ID copied, got %v", plat.copiedTexts)
+	}
+	if m.expandedLogs[0] {
+		t.Fatal("expected clicking copy TID icon not to expand log row")
 	}
 }

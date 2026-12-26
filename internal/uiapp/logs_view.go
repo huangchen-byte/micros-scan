@@ -136,6 +136,14 @@ func (m *Model) renderLogsView() {
 	})
 }
 
+func shortTraceID(tid string) string {
+	t := strings.TrimSpace(tid)
+	if len(t) > 8 {
+		return t[:8]
+	}
+	return t
+}
+
 func (m *Model) renderLogLine(idx int, e logging.Entry) {
 	theme := ui.PageTheme()
 	expanded := m.expandedLogs[idx]
@@ -159,9 +167,12 @@ func (m *Model) renderLogLine(idx int, e logging.Entry) {
 	if e.Attrs != "" {
 		msg += " | " + e.Attrs
 	}
-	fullTooltip := fmt.Sprintf("%s [%s] [%s] %s", ts, levelText, e.TraceID, msg)
+	rawTID := strings.TrimSpace(e.TraceID)
+	tidDisplay := shortTraceID(rawTID)
+	canCopyTID := rawTID != "" && rawTID != "N/A"
+	fullTooltip := fmt.Sprintf("%s [%s] %s %s", ts, levelText, rawTID, msg)
 
-	fullLog := fmt.Sprintf("[%s] [%s] [%s] %s", e.Time.Format("2006-01-02 15:04:05.000"), levelText, e.TraceID, e.Message)
+	fullLog := fmt.Sprintf("[%s] [%s] %s %s", e.Time.Format("2006-01-02 15:04:05.000"), levelText, rawTID, e.Message)
 	if e.Attrs != "" {
 		fullLog += "\n" + e.Attrs
 	}
@@ -171,25 +182,7 @@ func (m *Model) renderLogLine(idx int, e logging.Entry) {
 		chevron = settingChevronDownIcon
 	}
 
-	rowBtn := ui.ButtonBase(fmt.Sprintf("日志详情:%d", idx)).
-		FillWidth().
-		PadX(settingRowPadX).
-		PadY(10).
-		Focus(ui.Look{}.Ring(3, theme.Ring)).
-		Tooltip(fullTooltip).
-		TooltipOn(ui.TooltipBottom).
-		Children(func() {
-			ui.Row().FillWidth().Items(ui.Center).Gap(10).Children(func() {
-				ui.Icon(chevron).Size(14, 14).Muted().Shrink(0)
-				ui.Text(ts).FontSize(settingDescFontSize).Muted().Width(86).Shrink(0)
-				ui.Row().Width(74).Shrink(0).Items(ui.Center).Children(func() {
-					statusPill(pillKind, levelText)
-				})
-				ui.Text("[" + e.TraceID + "]").FontSize(settingDescFontSize).Muted().Width(82).Shrink(0).Ellipsis()
-				ui.Text(msg).FontSize(settingDescFontSize).Grow(1).Basis(0).Ellipsis()
-			})
-		})
-	if rowBtn.Clicked() {
+	toggle := func() {
 		if m.expandedLogs == nil {
 			m.expandedLogs = make(map[int]bool)
 		}
@@ -200,6 +193,65 @@ func (m *Model) renderLogLine(idx int, e logging.Entry) {
 			delete(m.expandedLogs, idx)
 		}
 	}
+
+	var rowBtn ui.Box
+	ui.Row().FillWidth().PadX(settingRowPadX).PadY(9).Items(ui.Center).Gap(8).Children(func() {
+		rowBtn = ui.ButtonBase(fmt.Sprintf("日志详情:%d", idx)).
+			Focus(ui.Look{}.Ring(3, theme.Ring)).
+			Tooltip(fullTooltip).
+			TooltipOn(ui.TooltipBottom).
+			Shrink(0).
+			Children(func() {
+				ui.Row().Items(ui.Center).Gap(10).Children(func() {
+					ui.Icon(chevron).Size(14, 14).Muted().Shrink(0)
+					ui.Text(ts).FontSize(settingDescFontSize).Muted().Width(82).Shrink(0)
+					ui.Row().Width(74).Shrink(0).Items(ui.Center).Children(func() {
+						statusPill(pillKind, levelText)
+					})
+					ui.Text(tidDisplay).FontSize(settingDescFontSize).Muted().Width(66).Shrink(0)
+				})
+			})
+		if rowBtn.Clicked() {
+			toggle()
+		}
+
+		if canCopyTID {
+			if ui.ButtonBase(fmt.Sprintf("复制TID:%d", idx)).
+				Width(22).
+				Height(22).
+				Radius(theme.Metrics.RadiusControl - 2).
+				Items(ui.Center).
+				Justify(ui.Center).
+				Shrink(0).
+				Hover(ui.Look{}.Opacity(0.75)).
+				Pressed(ui.Look{}.Opacity(0.5)).
+				Focus(ui.Look{}.Ring(2, theme.Ring)).
+				Tooltip("复制完整 TID: " + rawTID).
+				TooltipOn(ui.TooltipBottom).
+				Children(func() {
+					ui.Icon(settingCopyIcon).Size(12, 12).Color(theme.MutedForeground)
+				}).Clicked() {
+				m.copyPathToClipboard(rawTID, "TID")
+			}
+		} else {
+			ui.Container().Width(22).Height(22).Shrink(0)
+		}
+
+		msgBtn := ui.ButtonBase(fmt.Sprintf("日志正文:%d", idx)).
+			Grow(1).
+			Basis(0).
+			Focus(ui.Look{}.Ring(3, theme.Ring)).
+			Tooltip(fullTooltip).
+			TooltipOn(ui.TooltipBottom).
+			Children(func() {
+				ui.Row().FillWidth().Items(ui.Center).Children(func() {
+					ui.Text(msg).FontSize(settingDescFontSize).Grow(1).Basis(0).Ellipsis()
+				})
+			})
+		if msgBtn.Clicked() {
+			toggle()
+		}
+	})
 
 	smoothReveal(rowBtn, expanded, func() {
 		ui.Column().FillWidth().PadLeft(44).PadRight(settingRowPadX).PadBottom(12).Children(func() {

@@ -290,3 +290,38 @@ var iconInfoCircle = gfx.Icon{
 		gfx.LineTo(12.01, 8),
 	},
 }
+
+var iconQRCode = gfx.Icon{
+	ViewBox: 24,
+	Stroke:  2,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		// Top-left finder
+		gfx.MoveTo(3, 3), gfx.LineTo(10, 3), gfx.LineTo(10, 10), gfx.LineTo(3, 10), gfx.ClosePath(),
+		// Top-right finder
+		gfx.MoveTo(14, 3), gfx.LineTo(21, 3), gfx.LineTo(21, 10), gfx.LineTo(14, 10), gfx.ClosePath(),
+		// Bottom-left finder
+		gfx.MoveTo(3, 14), gfx.LineTo(10, 14), gfx.LineTo(10, 21), gfx.LineTo(3, 21), gfx.ClosePath(),
+		// Bottom-right modules
+		gfx.MoveTo(14, 14), gfx.LineTo(17, 14),
+		gfx.MoveTo(21, 14), gfx.LineTo(21, 17),
+		gfx.MoveTo(14, 18), gfx.LineTo(14, 21),
+		gfx.MoveTo(18, 21), gfx.LineTo(21, 21),
+	},
+}
+
+var iconBarcode = gfx.Icon{
+	ViewBox: 24,
+	Stroke:  2,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(3, 5), gfx.LineTo(3, 19),
+		gfx.MoveTo(7, 5), gfx.LineTo(7, 19),
+		gfx.MoveTo(10, 5), gfx.LineTo(10, 19),
+		gfx.MoveTo(14, 5), gfx.LineTo(14, 19),
+		gfx.MoveTo(17, 5), gfx.LineTo(17, 19),
+		gfx.MoveTo(21, 5), gfx.LineTo(21, 19),
+	},
+}

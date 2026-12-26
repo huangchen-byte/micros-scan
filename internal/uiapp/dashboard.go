@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vivaui/viva/base"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
@@ -150,9 +151,13 @@ func (m *Model) renderDashboard() {
 			}
 		})
 
-		// 6-metric stat grid (6 columns on 1040px, 3x2 on 760px)
+		// 6-metric stat grid (6 columns on >=920px, symmetric 3x2 on 760px narrow windows)
 		dirRemaining := m.listenDirRemainingCount()
-		ui.Grid(148).FillWidth().Gap(10).Children(func() {
+		statGridMin := float32(148)
+		if viewportW := base.CurrentFrame().GetBounds().Width; viewportW > 0 && viewportW < 920 {
+			statGridMin = 200
+		}
+		ui.Grid(statGridMin).FillWidth().Gap(10).Children(func() {
 			renderStatCard("总处理", "本次运行期间已处理完成的图片总数（上传成功 + 上传失败 + 识别异常）。", stats.Total, theme.Foreground, nil)
 			renderStatCard("上传成功", "识别出二维码或条码，且成功上传至远程接口的图片数量。", stats.Success, theme.Success, func() {
 				m.openArchiveDir(service.StatusSuccess, "上传成功目录")
@@ -518,27 +523,21 @@ func (m *Model) renderRecordRow(r service.TaskRecord) {
 	tipLines = append(tipLines, tipMeta)
 	fullTooltip := strings.Join(tipLines, "\n")
 
-	detailLines := []string{
-		"时间: " + r.Timestamp.Format("2006-01-02 15:04:05"),
-		"状态: " + statusLabel,
-		"文件: " + r.FileName,
-		"TID: " + r.TraceID,
-		"耗时: " + durationText,
+	engineDisplay := engineText
+	if engineDisplay == "" {
+		engineDisplay = "自动识别"
 	}
-	if engineText != "" {
-		detailLines = append(detailLines, "识别方式: "+engineText)
+	detailLines := []string{
+		fmt.Sprintf("TID: %s  ·  方式: %s  ·  耗时: %s  ·  %s", r.TraceID, engineDisplay, durationText, r.Timestamp.Format("2006-01-02 15:04:05")),
 	}
 	if r.RecognizedCode != "" {
 		detailLines = append(detailLines, "识别结果: "+r.RecognizedCode)
 	}
-	if r.SourcePath != "" {
-		detailLines = append(detailLines, "源路径: "+r.SourcePath)
+	if r.ErrorMsg != "" {
+		detailLines = append(detailLines, "错误: "+r.ErrorMsg)
 	}
 	if r.ArchivePath != "" {
-		detailLines = append(detailLines, "归档路径: "+r.ArchivePath)
-	}
-	if r.ErrorMsg != "" {
-		detailLines = append(detailLines, "错误信息: "+r.ErrorMsg)
+		detailLines = append(detailLines, "归档: "+r.ArchivePath)
 	}
 	detailText := strings.Join(detailLines, "\n")
 
@@ -558,6 +557,7 @@ func (m *Model) renderRecordRow(r service.TaskRecord) {
 			ui.Row().FillWidth().Items(ui.Center).Gap(10).Children(func() {
 				ui.Icon(chevron).Size(14, 14).Muted().Shrink(0)
 				statusPill(kind, statusLabel)
+				engineTypePill(r.Engine)
 				ui.Text(tsShort).FontSize(settingDescFontSize).Muted().Shrink(0)
 				ui.Text(r.FileName).FontSize(13).Weight(gfx.WeightMedium).Grow(1).Basis(0).Ellipsis()
 				ui.Text(durationText).FontSize(settingDescFontSize).Muted().Shrink(0)

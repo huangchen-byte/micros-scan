@@ -230,6 +230,40 @@ func statusPill(kind statusPillKind, label string) {
 		})
 }
 
+func engineTypePill(engine string) {
+	theme := *ui.PageTheme()
+	var (
+		bg, fg gfx.Color
+		icon   gfx.Icon
+		label  string
+	)
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "qrcode", "wechatqrcode", "qr":
+		bg, fg, _ = statusPillPalette(theme, pillInfo)
+		icon = iconQRCode
+		label = "二维码"
+	case "barcode", "zxing":
+		bg = theme.Secondary
+		fg = theme.Foreground
+		icon = iconBarcode
+		label = "一维码"
+	default:
+		return
+	}
+	ui.Row().
+		PadX(7).
+		PadY(3).
+		Radius(gfx.RadiusFull).
+		Background(bg).
+		Items(ui.Center).
+		Gap(4).
+		Shrink(0).
+		Children(func() {
+			ui.Icon(icon).Size(12, 12).Color(fg).Shrink(0)
+			ui.Text(label).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(fg)
+		})
+}
+
 func softButton(label, hitLabel string, disabled bool) bool {
 	return softIconButton(label, hitLabel, gfx.Icon{}, disabled)
 }
@@ -726,12 +760,34 @@ func settingSelectRow[T comparable](meta settingRowMeta, value *T, options []T, 
 	return changed
 }
 
-// microsButtonRecipe applies soft borderless secondary fills and subtle shadows on primary/danger buttons.
+// microsButtonRecipe applies solid high-contrast danger fills, soft borderless secondary fills, and subtle shadows on primary/danger buttons.
 func microsButtonRecipe(theme gfx.Theme, variant style.ButtonVariant, state gfx.State) style.ButtonLook {
 	look := components.ButtonRecipe(theme, variant, state)
 	look.Radius = theme.Metrics.RadiusControl
 	switch variant {
-	case style.VariantPrimary, style.VariantDanger:
+	case style.VariantPrimary:
+		look.Shadow = gfx.ShadowXS
+	case style.VariantDanger:
+		bg := gfx.RGB(220, 38, 38)
+		fg := gfx.RGB(255, 255, 255)
+		if !state.Disabled {
+			if state.Pressed {
+				bg = gfx.RGB(185, 28, 28)
+			} else if state.Hovered {
+				if isDarkTheme(theme) {
+					bg = gfx.RGB(239, 68, 68)
+				} else {
+					bg = gfx.RGB(197, 29, 29)
+				}
+			}
+		} else {
+			bg.Alpha *= 0.50
+			fg.Alpha *= 0.72
+		}
+		look.Background = bg
+		look.Foreground = fg
+		look.Filled = true
+		look.Bordered = false
 		look.Shadow = gfx.ShadowXS
 	case style.VariantSecondary:
 		bg, fg := softButtonColors(theme, !state.Disabled && state.Hovered, !state.Disabled && state.Pressed)
