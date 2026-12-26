@@ -59,7 +59,7 @@ func paginateSlice[T any](items []T, page, pageSize int) ([]T, int, int) {
 	return items[start:end], page, totalPages
 }
 
-func renderPaginationFooter(label string, pager *pagination.State, total int) {
+func renderPaginationFooter(label string, pager *pagination.State, total int, leftSummary ...string) {
 	if total <= 0 {
 		return
 	}
@@ -68,6 +68,10 @@ func renderPaginationFooter(label string, pager *pagination.State, total int) {
 	}
 	prevSize := pager.PageSize
 	prevPage := max(pager.Page, 1)
+	summary := fmt.Sprintf("共 %d 条", total)
+	if len(leftSummary) > 0 && leftSummary[0] != "" {
+		summary = leftSummary[0]
+	}
 
 	ui.Row().
 		FillWidth().
@@ -76,7 +80,7 @@ func renderPaginationFooter(label string, pager *pagination.State, total int) {
 		Items(ui.Center).
 		Gap(12).
 		Children(func() {
-			ui.Text(fmt.Sprintf("共 %d 条", total)).FontSize(settingDescFontSize).Muted().Shrink(0)
+			ui.Text(summary).FontSize(settingDescFontSize).Muted().Shrink(0)
 			ui.Spacer()
 			pagination.View(label, pager, pagination.Spec{
 				Total:     total,

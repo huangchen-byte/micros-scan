@@ -69,6 +69,7 @@ func (m *Model) updateDashboardRecordsCache(records []service.TaskRecord, versio
 
 func (m *Model) renderDashboard() {
 	cfg := m.activeConfig()
+	theme := ui.PageTheme()
 	var stats service.Stats
 	running := false
 	if m.deps.Manager != nil {
@@ -84,44 +85,129 @@ func (m *Model) renderDashboard() {
 		m.updateDashboardRecordsCache(nil, 0, false)
 	}
 
+	missing := m.missingRequiredMonitorFields()
+	readPath := ""
+	backPath := ""
+	pollMS, concurrency, queueSize := 0, 0, 0
+	if cfg != nil {
+		readPath = strings.TrimSpace(cfg.Listen.ReadPath)
+		backPath = strings.TrimSpace(cfg.Listen.BackPath)
+		pollMS = cfg.Listen.PollIntervalMS
+		concurrency = cfg.Worker.Concurrency
+		queueSize = cfg.Worker.QueueSize
+	}
+
 	ui.Column().FillWidth().Gap(settingSectionGap).Children(func() {
-		// Section 1: Monitor control & runtime directories
-		settingSectionWithExtra(
-			"运行控制与目录",
-			m.engineSummaryText(),
-			func() {
-				if m.monitorStopping.Load() {
-					ui.Button("停止中...").Danger().Disabled(true)
-				} else if running {
-					if ui.Button("停止监控").Danger().Clicked() {
-						m.StopMonitor()
+		// Non-blocking inline setup guidance when required monitor fields are missing
+		if len(missing) > 0 {
+			warnBg, warnFg, warnIcon := statusPillPalette(*theme, pillWarning)
+			warnBorder := warnFg
+			warnBorder.Alpha *= 0.25
+			ui.Row().
+				FillWidth().
+				PadX(16).
+				PadY(10).
+				Gap(10).
+				Items(ui.Center).
+				Background(warnBg).
+				Border(1, warnBorder).
+				Radius(theme.Metrics.RadiusSurface).
+				Children(func() {
+					if warnIcon != nil {
+						ui.Icon(*warnIcon).Size(15, 15).Color(warnFg).Shrink(0)
 					}
-				} else {
-					if ui.Button("开始监控").Primary().Clicked() {
-						m.StartMonitor()
+					ui.Wrap("启动监控前需补全：" + strings.Join(missing, "、")).
+						FontSize(settingDescFontSize + 1).
+						Weight(gfx.WeightMedium).
+						Color(warnFg).
+						Grow(1).
+						Basis(0)
+					if tintButton("前往配置", false) {
+						m.activeTab = TabSettings
+						m.settings.activeCategory = settingsCatListen
+						m.settings.searchQuery = ""
 					}
+				})
+		}
+
+		// Summary bar with the single primary monitor action button
+		summary := fmt.Sprintf("轮询 %dms · %d Worker · 队列 %d", pollMS, concurrency, queueSize)
+		ui.Row().FillWidth().Items(ui.Center).Gap(12).PadX(2).Children(func() {
+			ui.Row().Grow(1).Basis(0).Items(ui.Center).Gap(10).Children(func() {
+				ui.Text("监控台").FontSize(settingSectionTitleSz).Weight(gfx.WeightSemibold)
+				ui.Text(summary).FontSize(settingDescFontSize).Muted().Ellipsis()
+			})
+			if m.monitorStopping.Load() {
+				ui.Button("停止中...").Danger().Disabled(true)
+			} else if running {
+				if ui.Button("停止监控").Danger().Clicked() {
+					m.StopMonitor()
 				}
+			} else {
+				if ui.Button("开始监控").Primary().Clicked() {
+					m.StartMonitor()
+				}
+			}
+		})
+
+		// 6-metric stat grid (6 columns on 1040px, 3x2 on 760px)
+		dirRemaining := m.listenDirRemainingCount()
+		ui.Grid(148).FillWidth().Gap(10).Children(func() {
+			renderStatCard("总处理", "本次运行期间已处理完成的图片总数（上传成功 + 上传失败 + 识别异常）。", stats.Total, theme.Foreground, nil)
+			renderStatCard("上传成功", "识别出二维码或条码，且成功上传至远程接口的图片数量。", stats.Success, theme.Success, func() {
+				m.openArchiveDir(service.StatusSuccess, "上传成功目录")
+			})
+			renderStatCard("上传失败", "已识别出编码，但远程接口上传失败的图片数量（原图已归档至备份目录 upload_error 子目录）。", stats.Failed, theme.Warning, func() {
+				m.openArchiveDir(service.StatusFailed, "上传失败目录")
+			})
+			renderStatCard("识别异常", "图片读取失败、解析异常或未识别到二维码与条码的图片数量。", stats.Error, theme.Danger, func() {
+				m.openArchiveDir(service.StatusError, "识别异常目录")
+			})
+			renderStatCard("队列待处理", "已进入内存处理队列、等待或正在被 Worker 识别上传的图片数量。", stats.InQueue, theme.Foreground, nil)
+			renderStatCard("目录剩余", "当前监听目录中剩余的、符合允许扩展名的待处理图片文件数量。", dirRemaining, theme.Foreground, func() {
+				m.openDashboardDir(readPath, "监听目录")
+			})
+		})
+
+		// Section 1: Runtime directories & upload endpoint
+		settingSectionWithExtra(
+			"运行目录与接口",
+			"",
+			func() {
+				ui.Text("点击「复制」提取路径，或「打开目录」定位文件夹").FontSize(settingDescFontSize).Muted()
 			},
 			func() {
+				opts := settingPathOptions{
+					ButtonText:    "打开目录",
+					HitLabel:      "打开监听目录",
+					EmptyText:     "未配置",
+					AllowCopy:     true,
+					UseTintButton: true,
+					OnPick: func() {
+						if err := m.deps.Platform.OpenFolder(readPath); err != nil {
+							m.setBanner("打开监听目录失败: "+err.Error(), true)
+						}
+					},
+					OnCopy: func(path string) {
+						m.copyPathToClipboard(path, "监听目录")
+					},
+				}
+				if readPath == "" {
+					opts.ButtonText = "配置监听目录"
+					opts.HitLabel = "配置监听目录"
+					opts.OnPick = func() {
+						m.activeTab = TabSettings
+						m.settings.activeCategory = settingsCatListen
+						m.settings.searchQuery = ""
+					}
+				}
 				settingPathRow(
 					settingRowMeta{
 						Title:       "监听目录",
 						Description: "扫描仪落盘图片的监控路径",
 					},
-					cfg.Listen.ReadPath,
-					settingPathOptions{
-						ButtonText: "打开监听目录",
-						EmptyText:  "未配置",
-						AllowCopy:  true,
-						OnPick: func() {
-							if err := m.deps.Platform.OpenFolder(cfg.Listen.ReadPath); err != nil {
-								m.setBanner("打开监听目录失败: "+err.Error(), true)
-							}
-						},
-						OnCopy: func(path string) {
-							m.copyPathToClipboard(path, "监听目录")
-						},
-					},
+					readPath,
+					opts,
 				)
 			},
 			func() {
@@ -130,13 +216,15 @@ func (m *Model) renderDashboard() {
 						Title:       "备份目录",
 						Description: "处理后按结果加前缀归档的路径",
 					},
-					cfg.Listen.BackPath,
+					backPath,
 					settingPathOptions{
-						ButtonText: "打开备份目录",
-						EmptyText:  "未配置（处理后直接删除）",
+						ButtonText: "打开目录",
+						HitLabel:   "打开备份目录",
+						EmptyText:  "未设置（直接删除原文件）",
+						Disabled:   backPath == "",
 						AllowCopy:  true,
 						OnPick: func() {
-							if err := m.deps.Platform.OpenFolder(cfg.Listen.BackPath); err != nil {
+							if err := m.deps.Platform.OpenFolder(backPath); err != nil {
 								m.setBanner("打开备份目录失败: "+err.Error(), true)
 							}
 						},
@@ -151,57 +239,39 @@ func (m *Model) renderDashboard() {
 			},
 		)
 
-		// Stat summary strip
-		dirRemaining := m.listenDirRemainingCount()
-		ui.Row().FillWidth().Gap(10).Children(func() {
-			renderStatCard("总处理", "本次运行期间已处理完成的图片总数（上传成功 + 上传失败 + 识别异常）。", stats.Total, ui.PageTheme().Foreground, nil)
-			renderStatCard("上传成功", "识别出二维码或条码，且成功上传至远程接口的图片数量。", stats.Success, ui.PageTheme().Success, func() {
-				m.openArchiveDir(service.StatusSuccess, "上传成功目录")
-			})
-			renderStatCard("上传失败", "已识别出编码，但远程接口上传失败的图片数量（原图已归档至备份目录 upload_error 子目录）。", stats.Failed, ui.PageTheme().Danger, func() {
-				m.openArchiveDir(service.StatusFailed, "上传失败目录")
-			})
-			renderStatCard("识别异常", "图片读取失败、解析异常或未识别到二维码与条码的图片数量。", stats.Error, ui.PageTheme().Danger, func() {
-				m.openArchiveDir(service.StatusError, "识别异常目录")
-			})
-			renderStatCard("队列待处理", "已进入内存处理队列、等待或正在被 Worker 识别上传的图片数量。", stats.InQueue, ui.PageTheme().Foreground, nil)
-			renderStatCard("目录剩余", "当前监听目录中剩余的、符合允许扩展名的待处理图片文件数量。", dirRemaining, ui.PageTheme().Foreground, func() {
-				m.openDashboardDir(cfg.Listen.ReadPath, "监听目录")
-			})
-		})
-
 		// Section 2: Recent task records
 		filteredRecords := m.recordsCache.items
 		totalRecords := m.recordsCache.allCount
 		pageRecords, currentPage, _ := paginateSlice(filteredRecords, m.recordsPager.Page, m.recordsPager.PageSize)
 		m.recordsPager.Page = currentPage
 
-		settingSectionWithTooltip(
+		settingSectionWithExtra(
 			m.recordsCache.title,
-			"最近处理记录说明",
-			"仅在内存中保留最近 500 条处理记录，超出后自动淘汰最早记录，且不落盘存储（重启程序后清空）；完整处理日志已同步写入本地日志目录。",
-			"支持按处理状态筛选与分页浏览，展示处理结果明细",
+			"",
 			func() {
-				if settingChoiceRow(
-					settingRowMeta{
-						Title:       "处理状态筛选",
-						Description: "按处理结果筛选最近处理记录，支持自定义每页展示条数。",
-					},
-					&m.recordStatusFilter,
-					dashboardRecordFilters,
-					dashboardRecordFilterLabel,
-				) {
+				if ui.Choice(&m.recordStatusFilter, dashboardRecordFilters, dashboardRecordFilterLabel).Changed() {
 					m.recordsPager.Page = 1
 				}
 			},
 			func() {
 				if len(filteredRecords) == 0 {
-					emptyMsg := "暂无处理记录，启动监控并向监听目录投放图片后将在此实时显示。"
-					if totalRecords > 0 {
-						emptyMsg = "当前筛选条件下暂无处理记录。"
-					}
-					ui.Row().FillWidth().PadX(settingRowPadX).PadY(18).Children(func() {
-						ui.Text(emptyMsg).FontSize(settingDescFontSize).Muted()
+					ui.Row().FillWidth().PadX(settingRowPadX).PadY(18).Items(ui.Center).Gap(12).Children(func() {
+						if totalRecords == 0 {
+							ui.Text("暂无处理记录，启动监控并向监听目录投放图片后将在此实时显示。").FontSize(settingDescFontSize).Muted().Grow(1).Basis(0)
+							if len(missing) > 0 {
+								if tintButton("配置监听与接口", false) {
+									m.activeTab = TabSettings
+									m.settings.activeCategory = settingsCatListen
+									m.settings.searchQuery = ""
+								}
+							}
+						} else {
+							ui.Text("当前筛选条件下暂无处理记录。").FontSize(settingDescFontSize).Muted().Grow(1).Basis(0)
+							if softButton("显示全部", "显示全部", false) {
+								m.recordStatusFilter = ""
+								m.recordsPager.Page = 1
+							}
+						}
 					})
 					return
 				}
@@ -215,7 +285,12 @@ func (m *Model) renderDashboard() {
 						m.renderRecordRow(r)
 					})
 					ui.Divider()
-					renderPaginationFooter("最近处理记录分页", &m.recordsPager, len(filteredRecords))
+					renderPaginationFooter(
+						"最近处理记录分页",
+						&m.recordsPager,
+						len(filteredRecords),
+						fmt.Sprintf("内存保留最近 500 条 · 当前共 %d 条", len(filteredRecords)),
+					)
 				})
 			},
 		)
@@ -225,26 +300,34 @@ func (m *Model) renderDashboard() {
 func (m *Model) renderUploadStatusRow() {
 	cfg := m.activeConfig()
 	testBusy, testHasRes, testOK, testMsg := m.snapshotUploadTestState()
-	hasURL := cfg != nil && strings.TrimSpace(cfg.Listen.EffectiveUploadURL()) != ""
+	uploadURL := ""
+	if cfg != nil {
+		uploadURL = strings.TrimSpace(cfg.Listen.EffectiveUploadURL())
+	}
+	hasURL := uploadURL != ""
+	desc := uploadURL
+	if !hasURL {
+		desc = "未配置远程上传地址"
+	}
 
 	settingRow(
 		settingRowMeta{
 			Title:       "上传接口状态",
-			Description: "检测远程上传接口连通性并实时反馈可用状态",
+			Description: desc,
 		},
 		func() {
 			theme := ui.PageTheme()
 			switch {
 			case !hasURL:
-				ui.Badge("未配置").Secondary()
+				statusPill(pillMuted, "未配置")
 			case testBusy:
-				ui.Badge("检测中...").Secondary()
+				statusPill(pillWarning, "检测中...")
 			case testHasRes && testOK:
-				ui.Badge("接口可用").Success()
+				statusPill(pillSuccess, "接口可用")
 			case testHasRes && !testOK:
-				ui.Badge("连接异常").Danger()
+				statusPill(pillDanger, "连接异常")
 			default:
-				ui.Badge("未检测").Secondary()
+				statusPill(pillMuted, "未检测")
 			}
 
 			if testHasRes && testMsg != "" && !testBusy {
@@ -252,31 +335,23 @@ func (m *Model) renderUploadStatusRow() {
 				if !testOK {
 					msgColor = theme.Danger
 				}
-				ui.Wrap(testMsg).FontSize(settingDescFontSize).Color(msgColor).MaxWidth(300).TextEnd()
+				ui.Wrap(testMsg).FontSize(settingDescFontSize).Color(msgColor).MaxWidth(260).TextEnd()
 			}
 
-			testLabel := "测试"
+			testLabel := "测试连接"
 			if testBusy {
-				testLabel = "测试中..."
+				testLabel = "检测中..."
 			}
-			if ui.Button(testLabel).Outline().Small().Disabled(testBusy).Clicked() {
+			if softButton(testLabel, "测试连接", testBusy) {
 				m.triggerUploadURLTest()
 			}
-			if ui.Button("配置接口").Outline().Small().Clicked() {
+			if tintButton("配置接口", false) {
 				m.activeTab = TabSettings
 				m.settings.activeCategory = settingsCatListen
 				m.settings.searchQuery = ""
 			}
 		},
 	)
-}
-
-func (m *Model) engineSummaryText() string {
-	qrMsg := "未加载"
-	if m.deps.Pipeline != nil && m.deps.Pipeline.HasQR() {
-		qrMsg = m.deps.Pipeline.QRStatusMessage()
-	}
-	return fmt.Sprintf("识别引擎: %s | 轮询间隔: %dms", qrMsg, m.activeConfig().Listen.PollIntervalMS)
 }
 
 func (m *Model) listenDirRemainingCount() int64 {
@@ -356,89 +431,162 @@ func renderStatCard(label, tooltip string, value int64, accent ui.Color, onClick
 	rim := theme.Foreground
 	rim.Alpha *= 0.12
 
-	ui.Column().
-		Grow(1).
-		Basis(0).
-		PadX(16).
-		PadY(12).
-		Gap(4).
-		Background(theme.Card).
-		Border(1, rim).
-		Radius(theme.Metrics.RadiusSurface + 2).
-		Children(func() {
-			ui.Row().Items(ui.Center).Gap(4).Children(func() {
-				ui.Text(label).FontSize(settingDescFontSize).Muted()
-				if tooltip != "" {
-					ui.Icon(settingHelpIcon).
-						Size(13, 13).
-						Muted().
-						HitWith(ui.ID(), label+"说明", gfx.HitOptions{SkipFocus: true}).
-						HitOutset(4, 4, 4, 4).
-						Hover(ui.Look{}.Color(theme.Foreground)).
-						Tooltip(tooltip).
-						TooltipOn(ui.TooltipBottom)
-				}
-			})
+	cardContent := func() {
+		ui.Row().FillWidth().Items(ui.Center).Gap(4).Children(func() {
+			ui.Text(label).FontSize(settingDescFontSize).Muted()
+			ui.Spacer()
 			if onClick != nil {
-				btn := ui.ButtonBase("打开" + label + "目录").
-					Radius(theme.Metrics.RadiusControl).
-					Hover(ui.Look{}.Opacity(0.9)).
-					Pressed(ui.Look{}.Opacity(0.72)).
-					Focus(ui.Look{}.Ring(3, theme.Ring)).
-					Tooltip("点击打开" + label + "对应文件夹").
-					TooltipOn(ui.TooltipBottom)
-				if btn.Children(func() {
-					ui.Column().Gap(2).Items(ui.Stretch).Children(func() {
-						ui.Text(fmt.Sprintf("%d", value)).FontSize(22).Weight(gfx.WeightSemibold).Color(accent)
-						ui.Container().
-							FillWidth().
-							Height(2).
-							Radius(1).
-							Background(accent).
-							Opacity(0.55).
-							StateFrom(btn).
-							Hover(ui.Look{}.Opacity(1)).
-							Focus(ui.Look{}.Opacity(1))
-					})
-				}).Clicked() {
-					onClick()
-				}
-			} else {
-				ui.Text(fmt.Sprintf("%d", value)).FontSize(22).Weight(gfx.WeightSemibold).Color(accent)
+				ui.Icon(iconExternalUpRight).Size(13, 13).Color(theme.MutedForeground).Opacity(0.55).Shrink(0)
 			}
 		})
+		ui.Text(fmt.Sprintf("%d", value)).FontSize(22).Weight(gfx.WeightSemibold).Color(accent)
+	}
+
+	if onClick != nil {
+		tip := tooltip
+		if tip != "" {
+			tip += "\n点击打开" + label + "对应文件夹"
+		} else {
+			tip = "点击打开" + label + "对应文件夹"
+		}
+		if ui.ButtonBase("打开"+label+"目录").
+			FillWidth().
+			PadX(16).
+			PadY(12).
+			Background(theme.Card).
+			Border(1, rim).
+			Radius(theme.Metrics.RadiusSurface).
+			Shadow(gfx.ShadowXS).
+			Focus(ui.Look{}.Ring(3, theme.Ring)).
+			Tooltip(tip).
+			TooltipOn(ui.TooltipBottom).
+			Children(func() {
+				ui.Column().FillWidth().Gap(6).Children(cardContent)
+			}).Clicked() {
+			onClick()
+		}
+		return
+	}
+
+	ui.Column().
+		FillWidth().
+		PadX(16).
+		PadY(12).
+		Gap(6).
+		Background(theme.Card).
+		Border(1, rim).
+		Radius(theme.Metrics.RadiusSurface).
+		Shadow(gfx.ShadowXS).
+		HitWith(ui.ID(), label+"说明", gfx.HitOptions{SkipFocus: true}).
+		Tooltip(tooltip).
+		TooltipOn(ui.TooltipBottom).
+		Children(cardContent)
 }
 
 func (m *Model) renderRecordRow(r service.TaskRecord) {
-	ui.Row().FillWidth().PadX(settingRowPadX).PadY(12).Items(ui.Center).Gap(12).Children(func() {
-		switch r.Status {
-		case service.StatusSuccess:
-			renderSuccessPill("成功")
-		case service.StatusFailed:
-			ui.Badge("上传失败").Danger()
-		default:
-			ui.Badge("识别异常").Danger()
-		}
+	theme := ui.PageTheme()
+	expanded := m.expandedRecords[r.ID]
 
-		title := fmt.Sprintf("%s  |  %s  |  %dms", r.Timestamp.Format("15:04:05"), r.FileName, r.DurationMS)
-		detail := fmt.Sprintf("TID:%s", r.TraceID)
-		if r.RecognizedCode != "" {
-			detail += fmt.Sprintf(" | 结果: %s (%s)", r.RecognizedCode, r.Engine)
-		}
-		if r.ErrorMsg != "" {
-			detail += " | " + r.ErrorMsg
-		}
-		fullTooltip := title + "\n" + detail
+	kind := pillDanger
+	statusLabel := "识别异常"
+	switch r.Status {
+	case service.StatusSuccess:
+		kind = pillSuccess
+		statusLabel = "上传成功"
+	case service.StatusFailed:
+		kind = pillWarning
+		statusLabel = "上传失败"
+	}
 
-		ui.Column().
-			Grow(1).
-			Basis(0).
-			Gap(2).
-			HitWith(ui.ID(), "处理记录:"+r.ID, gfx.HitOptions{SkipFocus: true}).
-			Tooltip(fullTooltip).
-			Children(func() {
-				ui.Text(title).FontSize(13).Weight(gfx.WeightSemibold).Ellipsis()
-				ui.Text(detail).FontSize(settingDescFontSize).Muted().Ellipsis()
+	tsShort := r.Timestamp.Format("15:04:05")
+	durationText := fmt.Sprintf("%dms", r.DurationMS)
+	engineText := ""
+	if r.RecognizedCode != "" || strings.TrimSpace(r.Engine) != "" {
+		engineText = formatEngineDisplay(r.Engine)
+	}
+
+	tipLines := []string{
+		fmt.Sprintf("%s  |  %s  |  %s", tsShort, r.FileName, durationText),
+	}
+	tipMeta := fmt.Sprintf("TID:%s", r.TraceID)
+	if r.RecognizedCode != "" {
+		tipMeta += fmt.Sprintf(" | 结果: %s (%s)", r.RecognizedCode, engineText)
+	}
+	if r.ErrorMsg != "" {
+		tipMeta += " | " + r.ErrorMsg
+	}
+	tipLines = append(tipLines, tipMeta)
+	fullTooltip := strings.Join(tipLines, "\n")
+
+	detailLines := []string{
+		"时间: " + r.Timestamp.Format("2006-01-02 15:04:05"),
+		"状态: " + statusLabel,
+		"文件: " + r.FileName,
+		"TID: " + r.TraceID,
+		"耗时: " + durationText,
+	}
+	if engineText != "" {
+		detailLines = append(detailLines, "识别方式: "+engineText)
+	}
+	if r.RecognizedCode != "" {
+		detailLines = append(detailLines, "识别结果: "+r.RecognizedCode)
+	}
+	if r.SourcePath != "" {
+		detailLines = append(detailLines, "源路径: "+r.SourcePath)
+	}
+	if r.ArchivePath != "" {
+		detailLines = append(detailLines, "归档路径: "+r.ArchivePath)
+	}
+	if r.ErrorMsg != "" {
+		detailLines = append(detailLines, "错误信息: "+r.ErrorMsg)
+	}
+	detailText := strings.Join(detailLines, "\n")
+
+	chevron := iconChevronRight
+	if expanded {
+		chevron = settingChevronDownIcon
+	}
+
+	rowBtn := ui.ButtonBase("处理记录:" + r.ID).
+		FillWidth().
+		PadX(settingRowPadX).
+		PadY(11).
+		Focus(ui.Look{}.Ring(3, theme.Ring)).
+		Tooltip(fullTooltip).
+		TooltipOn(ui.TooltipBottom).
+		Children(func() {
+			ui.Row().FillWidth().Items(ui.Center).Gap(10).Children(func() {
+				ui.Icon(chevron).Size(14, 14).Muted().Shrink(0)
+				statusPill(kind, statusLabel)
+				ui.Text(tsShort).FontSize(settingDescFontSize).Muted().Shrink(0)
+				ui.Text(r.FileName).FontSize(13).Weight(gfx.WeightMedium).Grow(1).Basis(0).Ellipsis()
+				ui.Text(durationText).FontSize(settingDescFontSize).Muted().Shrink(0)
 			})
+		})
+	if rowBtn.Clicked() {
+		if m.expandedRecords == nil {
+			m.expandedRecords = make(map[string]bool)
+		}
+		expanded = !expanded
+		if expanded {
+			m.expandedRecords[r.ID] = true
+		} else {
+			delete(m.expandedRecords, r.ID)
+		}
+	}
+
+	smoothReveal(rowBtn, expanded, func() {
+		ui.Column().FillWidth().PadLeft(44).PadRight(settingRowPadX).PadBottom(12).Children(func() {
+			detailCodeBox(
+				&m.recordDetailSel,
+				detailText,
+				r.Status == service.StatusError,
+				"复制完整记录",
+				"复制记录:"+r.ID,
+				func() {
+					m.copyPathToClipboard(detailText, "记录详情")
+				},
+			)
+		})
 	})
 }

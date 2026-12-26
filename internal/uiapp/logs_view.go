@@ -3,8 +3,8 @@ package uiapp
 import (
 	"fmt"
 	"log/slog"
+	"strings"
 
-	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/pagination"
 
@@ -71,53 +71,51 @@ func (m *Model) renderLogsView() {
 	indexed := m.logs.cache.items
 	pageLogs, currentPage, _ := paginateSlice(indexed, m.logs.pager.Page, m.logs.pager.PageSize)
 	m.logs.pager.Page = currentPage
+	hasFilter := m.logs.levelFilter != "ALL" || strings.TrimSpace(m.logs.keyword) != ""
 
 	ui.Column().FillWidth().Gap(settingSectionGap).Children(func() {
+		// Compact single-row filter toolbar
+		ui.Flow().FillWidth().Items(ui.Center).Gap(12).Children(func() {
+			if ui.Choice(&m.logs.levelFilter, logFilterLevels, nil).Changed() {
+				m.logs.pager.Page = 1
+				clear(m.expandedLogs)
+			}
+			if searchTextField(&m.logs.keyword, "关键词过滤", "按文件名、trace_id 或正文关键词过滤") {
+				m.logs.pager.Page = 1
+				clear(m.expandedLogs)
+			}
+		})
+
 		settingSectionWithExtra(
 			m.logs.cache.title,
-			"展示带 trace_id 的处理日志，支持自定义每页展示条数；完整滚动日志同步写入本地日志目录",
+			"",
 			func() {
-				if ui.Button("清空视图").Outline().Clicked() {
-					m.deps.LogBuffer.Clear()
-					m.logs.pager.Page = 1
-					m.clearErrorBanner()
-				}
-				if ui.Button("打开日志目录").Outline().Clicked() {
+				if softButton("打开目录", "打开日志目录", false) {
 					if err := m.deps.Platform.OpenFolder(m.activeConfig().Logging.Dir); err != nil {
 						m.setBanner("打开日志目录失败: "+err.Error(), true)
 					}
 				}
-			},
-			func() {
-				if settingChoiceRow(
-					settingRowMeta{
-						Title:       "日志级别筛选",
-						Description: "过滤实时日志视图显示的最低日志级别。",
-					},
-					&m.logs.levelFilter,
-					logFilterLevels,
-					nil,
-				) {
+				if ui.Button("清空视图").Ghost().Small().Clicked() {
+					if m.deps.LogBuffer != nil {
+						m.deps.LogBuffer.Clear()
+					}
 					m.logs.pager.Page = 1
-				}
-			},
-			func() {
-				if settingTextRow(
-					settingRowMeta{
-						Title:       "关键词过滤",
-						Description: "按文件名、trace_id 或日志正文实时过滤。",
-					},
-					&m.logs.keyword,
-					"输入文件名、trace_id 或正文关键词",
-					300,
-				) {
-					m.logs.pager.Page = 1
+					clear(m.expandedLogs)
+					m.clearErrorBanner()
 				}
 			},
 			func() {
 				if len(indexed) == 0 {
-					ui.Row().FillWidth().PadX(settingRowPadX).PadY(18).Children(func() {
-						ui.Text("当前筛选条件下暂无日志记录。").FontSize(settingDescFontSize).Muted()
+					ui.Row().FillWidth().PadX(settingRowPadX).PadY(18).Items(ui.Center).Gap(12).Children(func() {
+						ui.Text("当前筛选条件下暂无日志记录。").FontSize(settingDescFontSize).Muted().Grow(1).Basis(0)
+						if hasFilter {
+							if softButton("重置筛选", "重置筛选", false) {
+								m.logs.levelFilter = "ALL"
+								m.logs.keyword = ""
+								m.logs.pager.Page = 1
+								clear(m.expandedLogs)
+							}
+						}
 					})
 					return
 				}
@@ -128,7 +126,7 @@ func (m *Model) renderLogsView() {
 							ui.Divider()
 						}
 						first = false
-						renderLogLine(item.idx, item.entry)
+						m.renderLogLine(item.idx, item.entry)
 					})
 					ui.Divider()
 					renderPaginationFooter("实时日志分页", &m.logs.pager, len(indexed))
@@ -138,36 +136,83 @@ func (m *Model) renderLogsView() {
 	})
 }
 
-func renderLogLine(idx int, e logging.Entry) {
-	ui.Row().FillWidth().PadX(settingRowPadX).PadY(10).Items(ui.Center).Gap(10).Children(func() {
-		ts := e.Time.Format("15:04:05.000")
-		ui.Text(ts).FontSize(settingDescFontSize).Muted()
-		levelText := "DEBUG"
-		switch {
-		case e.Level >= slog.LevelError:
-			levelText = "ERROR"
-			ui.Badge(levelText).Danger()
-		case e.Level >= slog.LevelWarn:
-			levelText = "WARN"
-			ui.Badge(levelText).Secondary()
-		case e.Level >= slog.LevelInfo:
-			levelText = "INFO"
-			ui.Badge(levelText).Primary()
-		default:
-			ui.Badge(levelText).Secondary()
+func (m *Model) renderLogLine(idx int, e logging.Entry) {
+	theme := ui.PageTheme()
+	expanded := m.expandedLogs[idx]
+	ts := e.Time.Format("15:04:05.000")
+
+	levelText := "DEBUG"
+	pillKind := pillMuted
+	switch {
+	case e.Level >= slog.LevelError:
+		levelText = "ERROR"
+		pillKind = pillDanger
+	case e.Level >= slog.LevelWarn:
+		levelText = "WARN"
+		pillKind = pillWarning
+	case e.Level >= slog.LevelInfo:
+		levelText = "INFO"
+		pillKind = pillInfo
+	}
+
+	msg := e.Message
+	if e.Attrs != "" {
+		msg += " | " + e.Attrs
+	}
+	fullTooltip := fmt.Sprintf("%s [%s] [%s] %s", ts, levelText, e.TraceID, msg)
+
+	fullLog := fmt.Sprintf("[%s] [%s] [%s] %s", e.Time.Format("2006-01-02 15:04:05.000"), levelText, e.TraceID, e.Message)
+	if e.Attrs != "" {
+		fullLog += "\n" + e.Attrs
+	}
+
+	chevron := iconChevronRight
+	if expanded {
+		chevron = settingChevronDownIcon
+	}
+
+	rowBtn := ui.ButtonBase(fmt.Sprintf("日志详情:%d", idx)).
+		FillWidth().
+		PadX(settingRowPadX).
+		PadY(10).
+		Focus(ui.Look{}.Ring(3, theme.Ring)).
+		Tooltip(fullTooltip).
+		TooltipOn(ui.TooltipBottom).
+		Children(func() {
+			ui.Row().FillWidth().Items(ui.Center).Gap(10).Children(func() {
+				ui.Icon(chevron).Size(14, 14).Muted().Shrink(0)
+				ui.Text(ts).FontSize(settingDescFontSize).Muted().Width(86).Shrink(0)
+				ui.Row().Width(74).Shrink(0).Items(ui.Center).Children(func() {
+					statusPill(pillKind, levelText)
+				})
+				ui.Text("[" + e.TraceID + "]").FontSize(settingDescFontSize).Muted().Width(82).Shrink(0).Ellipsis()
+				ui.Text(msg).FontSize(settingDescFontSize).Grow(1).Basis(0).Ellipsis()
+			})
+		})
+	if rowBtn.Clicked() {
+		if m.expandedLogs == nil {
+			m.expandedLogs = make(map[int]bool)
 		}
-		ui.Text("[" + e.TraceID + "]").FontSize(settingDescFontSize).Muted()
-		msg := e.Message
-		if e.Attrs != "" {
-			msg += " | " + e.Attrs
+		expanded = !expanded
+		if expanded {
+			m.expandedLogs[idx] = true
+		} else {
+			delete(m.expandedLogs, idx)
 		}
-		fullTooltip := fmt.Sprintf("%s [%s] [%s] %s", ts, levelText, e.TraceID, msg)
-		ui.Text(msg).
-			FontSize(settingDescFontSize).
-			Grow(1).
-			Basis(0).
-			Ellipsis().
-			HitWith(ui.ID(), fmt.Sprintf("日志详情:%d", idx), gfx.HitOptions{SkipFocus: true}).
-			Tooltip(fullTooltip)
+	}
+
+	smoothReveal(rowBtn, expanded, func() {
+		ui.Column().FillWidth().PadLeft(44).PadRight(settingRowPadX).PadBottom(12).Children(func() {
+			detailCodeBox(
+				&m.logDetailSel,
+				fullLog,
+				e.Level >= slog.LevelError,
+				"复制完整日志",
+				fmt.Sprintf("复制日志:%d", idx),
+				func() {
+					m.copyPathToClipboard(fullLog, "完整日志")
+				},
+			)
+		})
 	})
 }

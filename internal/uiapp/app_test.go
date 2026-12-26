@@ -306,15 +306,15 @@ func TestDashboardStartStopAndRetry(t *testing.T) {
 	})
 	driver := openHeadless(t, m)
 
-	if !hasLabel(driver, "监控已停止") {
-		t.Fatal("expected initial badge 监控已停止")
+	if !hasLabel(driver, "已停止") {
+		t.Fatal("expected initial badge 已停止")
 	}
-	if hasText(driver, "WeChatQRCode") {
-		t.Fatal("expected no WeChatQRCode text visible in UI")
+	if hasText(driver, "WeChatQRCode") || hasText(driver, "ZXing") {
+		t.Fatal("expected no engine library names visible in UI")
 	}
 
 	clickControl(t, driver, "开始监控")
-	if !hasLabel(driver, "监控运行中") || !mon.Running() {
+	if !hasLabel(driver, "运行中") || !mon.Running() {
 		t.Fatal("expected monitor running after clicking 开始监控")
 	}
 	deadline := time.Now().Add(2 * time.Second)
@@ -349,12 +349,12 @@ func TestDashboardStartStopAndRetry(t *testing.T) {
 		if err := driver.Pump(); err != nil {
 			t.Fatal(err)
 		}
-		if !mon.Running() && !m.monitorStopping.Load() && hasLabel(driver, "监控已停止") {
+		if !mon.Running() && !m.monitorStopping.Load() && hasLabel(driver, "已停止") {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !hasLabel(driver, "监控已停止") || mon.Running() {
+	if !hasLabel(driver, "已停止") || mon.Running() {
 		t.Fatal("expected monitor stopped after clicking 停止监控")
 	}
 	if hasLabel(driver, "关闭提示") {
@@ -392,8 +392,8 @@ func TestDebugTabImageRecognizeAndHTTPServerToggle(t *testing.T) {
 	}
 
 	clickControl(t, driver, "启动 HTTP 服务")
-	if !httpCtrl.Running() || !hasLabel(driver, "HTTP 调试开启") {
-		t.Fatal("expected local HTTP server started")
+	if !httpCtrl.Running() || !hasLabel(driver, "HTTP :51706") {
+		t.Fatal("expected local HTTP server started and conditional header pill shown")
 	}
 	if hasLabel(driver, "关闭提示") {
 		t.Fatal("expected no informational banner after starting HTTP debug server")
@@ -521,6 +521,9 @@ func TestSettingsTabSaveValidationAndPersistence(t *testing.T) {
 		t.Fatal("expected advanced listen parameters collapsed by default")
 	}
 	clickControl(t, driver, "高级参数：轮询、超时与文件稳定检测")
+	if err := driver.Advance(250 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
 	if !hasText(driver, "轮询间隔 (ms)") {
 		t.Fatal("expected advanced listen parameters visible after expanding collapsible section")
 	}
@@ -574,8 +577,16 @@ func TestSettingsTabSaveValidationAndPersistence(t *testing.T) {
 		t.Fatalf("expected invalid edit not to call SaveConfig, count changed from %d to %d", prevCount, saveCount)
 	}
 
-	// Clicking 恢复默认参数 restores defaults and auto-saves immediately.
+	// Collapse advanced parameters so footer reset bar is in the 700px viewport, then verify two-step inline confirmation.
+	clickControl(t, driver, "高级参数：轮询、超时与文件稳定检测")
+	if err := driver.Advance(250 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
 	clickControl(t, driver, "恢复默认参数")
+	if !m.settings.resetConfirmOpen || !hasLabel(driver, "确认恢复默认") {
+		t.Fatal("expected inline confirmation before resetting defaults")
+	}
+	clickControl(t, driver, "确认恢复默认")
 	def := config.Default()
 	if mon.updatedCfg.Listen.ReadPath != def.Listen.ReadPath || mon.updatedCfg.Listen.BackPath != def.Listen.BackPath || mon.updatedCfg.Barcode.X != def.Barcode.X {
 		t.Fatalf("expected defaults restored, got read=%q back=%q barcode.x=%d", mon.updatedCfg.Listen.ReadPath, mon.updatedCfg.Listen.BackPath, mon.updatedCfg.Barcode.X)
@@ -587,20 +598,20 @@ func TestSettingsTabSaveValidationAndPersistence(t *testing.T) {
 		t.Fatal("expected reset-to-defaults auto-save confirmation banner")
 	}
 
-	// Switch to 性能与模型 via left sidebar and verify worker controls (model path section removed).
-	clickControl(t, driver, "性能与模型")
+	// Switch to 并发与队列 via top segmented control and verify worker controls (model path section removed).
+	clickControl(t, driver, "并发与队列")
 	if !hasText(driver, "并发 Worker 数") {
-		t.Fatal("expected worker controls in 性能与模型 category")
+		t.Fatal("expected worker controls in 并发与队列 category")
 	}
 	if hasText(driver, "识别引擎与运行目录") || hasText(driver, "model落盘路径") {
-		t.Fatal("expected 识别引擎与运行目录 section removed from 性能与模型 category")
+		t.Fatal("expected 识别引擎与运行目录 section removed from 并发与队列 category")
 	}
 	if hasText(driver, "配置文件:") {
 		t.Fatal("expected config file path removed from top navigation bar")
 	}
 
-	// Switch to HTTP 调试服务 and verify conditional visibility of sub-settings.
-	clickControl(t, driver, "HTTP 调试服务")
+	// Switch to HTTP 调试 and verify conditional visibility of sub-settings.
+	clickControl(t, driver, "HTTP 调试")
 	if hasText(driver, "单图上限 (MB)") {
 		t.Fatal("expected HTTP sub-settings hidden while HTTP debug service is disabled")
 	}
@@ -838,7 +849,7 @@ func TestCustomTitlebarLayoutAndWindowControls(t *testing.T) {
 	if tagBounds.X < titleBounds.X+titleBounds.Width {
 		t.Fatalf("expected version tag (x=%.1f) to sit right of Micros Scan (right=%.1f)", tagBounds.X, titleBounds.X+titleBounds.Width)
 	}
-	if !hasLabel(driver, "监控已停止") {
+	if !hasLabel(driver, "已停止") {
 		t.Fatal("expected header status badge rendered in custom titlebar")
 	}
 
@@ -862,11 +873,14 @@ func TestCustomTitlebarLayoutAndWindowControls(t *testing.T) {
 		}
 	}
 	for _, label := range snap.Labels {
-		if strings.Contains(label.Value, "HTTP 调试关闭") {
+		if strings.Contains(label.Value, "已停止") {
 			if label.Bounds.X+label.Bounds.Width > minControlX {
 				t.Fatalf("expected header badge %q clear of window controls (badge right=%v, controls left=%v)", label.Value, label.Bounds.X+label.Bounds.Width, minControlX)
 			}
 		}
+	}
+	if hasLabel(driver, "HTTP 调试关闭") || hasLabel(driver, "识别引擎就绪") {
+		t.Fatal("expected noisy default badges hidden from titlebar")
 	}
 }
 
@@ -916,6 +930,10 @@ func TestStartMonitorWithMissingRequiredShowsWarningAndNavigatesToSettings(t *te
 
 	driver := openHeadless(t, m)
 
+	if !hasText(driver, "启动监控前需补全") || !hasText(driver, "监听目录") || !hasText(driver, "远程上传地址") {
+		t.Fatal("expected inline prerequisite banner on dashboard before starting")
+	}
+
 	clickControl(t, driver, "开始监控")
 	if mon.Running() {
 		t.Fatal("expected monitor not to start when required settings are empty")
@@ -926,19 +944,11 @@ func TestStartMonitorWithMissingRequiredShowsWarningAndNavigatesToSettings(t *te
 	if m.settings.activeCategory != settingsCatListen || m.settings.searchQuery != "" {
 		t.Fatalf("expected settings focused on listen category with cleared search, got cat=%v query=%q", m.settings.activeCategory, m.settings.searchQuery)
 	}
-	if !m.monitorWarnOpen {
-		t.Fatal("expected warning modal open")
+	if !hasText(driver, "启动监控前请先补全必填项") {
+		t.Fatal("expected non-blocking banner prompting missing required fields after redirecting to settings")
 	}
-	if !hasText(driver, "无法开启监控") || !hasText(driver, "监听目录") || !hasText(driver, "远程上传地址") {
-		t.Fatal("expected warning modal to display title and missing required fields")
-	}
-
-	clickControl(t, driver, "知道了")
-	if m.monitorWarnOpen {
-		t.Fatal("expected warning modal closed after clicking 知道了")
-	}
-	if m.activeTab != TabSettings || !hasLabel(driver, "目录监听与远程上传") {
-		t.Fatal("expected UI to remain on settings listen view after closing warning modal")
+	if !hasLabel(driver, "目录监听与远程上传") {
+		t.Fatal("expected UI to land directly on settings listen view")
 	}
 }
 
@@ -978,7 +988,7 @@ func TestSettingsUploadURLTestButton(t *testing.T) {
 	clickControl(t, driver, "配置管理")
 
 	// Empty IP should fail locally without invoking network tester.
-	clickControl(t, driver, "测试")
+	clickControl(t, driver, "测试连接")
 	if !hasText(driver, "请先填写远程上传 IP / 主机") {
 		t.Fatal("expected inline validation prompt when testing empty upload IP")
 	}
@@ -1002,7 +1012,7 @@ func TestSettingsUploadURLTestButton(t *testing.T) {
 		t.Fatal("expected previous test message cleared after editing upload IP")
 	}
 
-	clickControl(t, driver, "测试")
+	clickControl(t, driver, "测试连接")
 	select {
 	case <-doneCh:
 	case <-time.After(2 * time.Second):
@@ -1026,7 +1036,7 @@ func TestSettingsUploadURLTestButton(t *testing.T) {
 	nextErr = errors.New("连接失败：服务可达，但接口不存在（HTTP 404，耗时 8ms）")
 	mu.Unlock()
 
-	clickControl(t, driver, "测试")
+	clickControl(t, driver, "测试连接")
 	select {
 	case <-doneCh:
 	case <-time.After(2 * time.Second):
@@ -1120,12 +1130,11 @@ func TestDashboardRemainingDirCountAndStatTooltips(t *testing.T) {
 		wantTip  string
 	}{
 		{"总处理说明", "已处理完成的图片总数"},
-		{"上传成功说明", "成功上传至远程接口"},
-		{"上传失败说明", "远程接口上传失败"},
-		{"识别异常说明", "未识别到二维码与条码"},
+		{"打开上传成功目录", "成功上传至远程接口"},
+		{"打开上传失败目录", "远程接口上传失败"},
+		{"打开识别异常目录", "未识别到二维码与条码"},
 		{"队列待处理说明", "内存处理队列"},
-		{"目录剩余说明", "当前监听目录中剩余"},
-		{"最近处理记录说明", "仅在内存中保留最近 500 条处理记录"},
+		{"打开目录剩余目录", "当前监听目录中剩余"},
 	}
 	for _, tc := range checks {
 		hoverControl(t, driver, tc.hitLabel)
@@ -1301,9 +1310,15 @@ func TestSettingsAllowedExtensionsConfirmModal(t *testing.T) {
 
 	clickControl(t, driver, "配置管理")
 	clickControl(t, driver, "高级参数：轮询、超时与文件稳定检测")
+	if err := driver.Advance(250 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
 	clickExactControl(t, driver, "修改")
-	if !m.settings.allowedExtModalOpen || !hasText(driver, "请找系统管理员确认是否已新增支持对应格式，避免上传失败") {
-		t.Fatal("expected allowed extensions confirmation modal with warning text")
+	if err := driver.Advance(250 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if !m.settings.extEditOpen || !hasText(driver, "请找系统管理员确认是否已新增支持对应格式，避免上传失败") {
+		t.Fatal("expected inline allowed extensions editor with warning text")
 	}
 
 	// Edit draft and click 暂不修改 -> must NOT persist.
@@ -1312,8 +1327,11 @@ func TestSettingsAllowedExtensionsConfirmModal(t *testing.T) {
 		t.Fatal(err)
 	}
 	clickExactControl(t, driver, "暂不修改")
-	if m.settings.allowedExtModalOpen {
-		t.Fatal("expected modal closed after clicking 暂不修改")
+	if err := driver.Advance(250 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if m.settings.extEditOpen {
+		t.Fatal("expected inline editor closed after clicking 暂不修改")
 	}
 	if m.settings.allowedExtensions != ".jpg" || mon.updatedCfg != nil {
 		t.Fatalf("expected cancel not to save changes, got ext=%q updatedCfg=%v", m.settings.allowedExtensions, mon.updatedCfg)
@@ -1321,13 +1339,19 @@ func TestSettingsAllowedExtensionsConfirmModal(t *testing.T) {
 
 	// Open again, edit, and click 确认修改 -> must persist.
 	clickExactControl(t, driver, "修改")
+	if err := driver.Advance(250 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
 	clickControl(t, driver, "允许扩展名输入框")
 	if err := driver.Type(", .png"); err != nil {
 		t.Fatal(err)
 	}
 	clickExactControl(t, driver, "确认修改")
-	if m.settings.allowedExtModalOpen {
-		t.Fatal("expected modal closed after clicking 确认修改")
+	if err := driver.Advance(250 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if m.settings.extEditOpen {
+		t.Fatal("expected inline editor closed after clicking 确认修改")
 	}
 	if mon.updatedCfg == nil || len(mon.updatedCfg.Listen.AllowedExtensions) != 2 || mon.updatedCfg.Listen.AllowedExtensions[1] != ".png" {
 		t.Fatalf("expected confirmed extensions persisted, got %+v", mon.updatedCfg)
@@ -1350,11 +1374,11 @@ func TestDashboardUploadStatusButtonsAndJumpToSettings(t *testing.T) {
 	})
 	driver := openHeadless(t, m)
 
-	if !hasText(driver, "上传接口状态") || hasText(driver, "192.168.1.30") {
-		t.Fatal("expected 上传接口状态 row without raw URL displayed on dashboard")
+	if !hasText(driver, "上传接口状态") || !hasText(driver, "192.168.1.30") {
+		t.Fatal("expected 上传接口状态 row with effective URL displayed on dashboard")
 	}
 
-	clickExactControl(t, driver, "测试")
+	clickExactControl(t, driver, "测试连接")
 	select {
 	case <-doneCh:
 	case <-time.After(2 * time.Second):
@@ -1867,5 +1891,137 @@ func TestSettingsRegistryCountAndSearchInSync(t *testing.T) {
 	}
 	if got := len(searchSettingsItems(m, "静默启动", &changed)); got != 0 {
 		t.Fatalf("expected start-minimized item hidden from search with autoStart=false, got %d", got)
+	}
+}
+
+func TestNarrowWindow760AllTabsRenderCleanly(t *testing.T) {
+	cfg := config.Default()
+	cfg.Listen.ReadPath = t.TempDir()
+	cfg.Listen.UploadHost = "192.168.1.21"
+	_ = cfg.Listen.SyncUploadFields()
+
+	m := NewModel(Deps{
+		Controller: appctrl.New(appctrl.Options{Config: cfg}),
+		Manager:    &fakeMonitor{cfg: cfg},
+	})
+	driver := openHeadlessSized(t, m, 760, 520)
+
+	for _, tc := range []struct {
+		tab  string
+		want string
+	}{
+		{"监控台", "运行目录与接口"},
+		{"识别调试", "单图识别调试"},
+		{"配置管理", "目录监听与远程上传"},
+		{"实时日志", "实时日志"},
+	} {
+		clickExactControl(t, driver, tc.tab)
+		if !hasText(driver, tc.want) {
+			t.Fatalf("narrow 760x520 tab %q missing expected text %q", tc.tab, tc.want)
+		}
+	}
+}
+
+func TestNoEngineLibraryJargonVisibleAcrossTabs(t *testing.T) {
+	cfg := config.Default()
+	mon := &fakeMonitor{
+		stats: service.Stats{Total: 2, Success: 2},
+		records: []service.TaskRecord{
+			{ID: "j1", TraceID: "tj1", FileName: "a.jpg", RecognizedCode: "QR1", Engine: "WeChatQRCode", Status: service.StatusSuccess, DurationMS: 12, Timestamp: time.Now()},
+			{ID: "j2", TraceID: "tj2", FileName: "b.jpg", RecognizedCode: "123_B", Engine: "ZXing", Status: service.StatusSuccess, DurationMS: 18, Timestamp: time.Now()},
+		},
+	}
+	m := NewModel(Deps{
+		Controller: appctrl.New(appctrl.Options{Config: cfg, Monitor: mon}),
+		Manager:    mon,
+	})
+	driver := openHeadlessSized(t, m, 1040, 1200)
+
+	for _, tab := range []string{"监控台", "识别调试", "配置管理", "实时日志"} {
+		clickExactControl(t, driver, tab)
+		if hasText(driver, "WeChatQRCode") || hasText(driver, "ZXing") {
+			t.Fatalf("tab %q leaked technical engine library name", tab)
+		}
+	}
+}
+
+func TestRecordAndLogRowExpandAndCopy(t *testing.T) {
+	mon := &fakeMonitor{
+		stats: service.Stats{Total: 1, Success: 1},
+		records: []service.TaskRecord{
+			{ID: "e1", TraceID: "tr-exp-1", FileName: "doc.jpg", RecognizedCode: "CODE-88", Engine: "WeChatQRCode", Status: service.StatusSuccess, DurationMS: 33, Timestamp: time.Now()},
+		},
+	}
+	ring := logging.NewRingBuffer(10)
+	ring.Append(logging.Entry{Time: time.Now(), Level: slog.LevelWarn, TraceID: "tr-log-1", Message: "上传重试中", Attrs: "retry=2"})
+	plat := &fakePlatform{}
+
+	m := NewModel(Deps{
+		Controller: appctrl.New(appctrl.Options{Config: config.Default(), Monitor: mon}),
+		Manager:    mon,
+		LogBuffer:  ring,
+		Platform:   plat,
+	})
+	driver := openHeadlessSized(t, m, 1040, 1200)
+
+	clickExactControl(t, driver, "处理记录:e1")
+	if err := driver.Advance(250 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if !m.expandedRecords["e1"] {
+		t.Fatal("expected record e1 expanded after click")
+	}
+	if !hasText(driver, "二维码识别") || hasText(driver, "WeChatQRCode") {
+		t.Fatal("expected expanded record to show 二维码识别 without library name")
+	}
+	clickExactControl(t, driver, "复制记录:e1")
+	if len(plat.copiedTexts) != 1 || !strings.Contains(plat.copiedTexts[0], "CODE-88") {
+		t.Fatalf("expected copied record details, got %v", plat.copiedTexts)
+	}
+
+	clickExactControl(t, driver, "实时日志")
+	clickExactControl(t, driver, "日志详情:0")
+	if err := driver.Advance(250 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if !m.expandedLogs[0] {
+		t.Fatal("expected log row 0 expanded after click")
+	}
+	clickExactControl(t, driver, "复制日志:0")
+	if len(plat.copiedTexts) != 2 || !strings.Contains(plat.copiedTexts[1], "retry=2") {
+		t.Fatalf("expected copied log details, got %v", plat.copiedTexts)
+	}
+}
+
+func TestSettingsResetRequiresInlineConfirmation(t *testing.T) {
+	cfg := config.Default()
+	cfg.Listen.UploadHost = "10.0.0.9"
+	_ = cfg.Listen.SyncUploadFields()
+	mon := &fakeMonitor{}
+
+	m := NewModel(Deps{
+		Controller: appctrl.New(appctrl.Options{
+			Config:     cfg,
+			ConfigPath: filepath.Join(t.TempDir(), "config.toml"),
+			Monitor:    mon,
+			SaveConfig: config.Save,
+		}),
+		Manager: mon,
+	})
+	driver := openHeadlessSized(t, m, 1040, 1200)
+
+	clickExactControl(t, driver, "配置管理")
+	clickExactControl(t, driver, "恢复默认参数")
+	if !m.settings.resetConfirmOpen || mon.updatedCfg != nil {
+		t.Fatal("expected first click on 恢复默认参数 to show inline confirmation without resetting")
+	}
+	clickExactControl(t, driver, "取消恢复默认")
+	if m.settings.resetConfirmOpen || m.settings.uploadHost != "10.0.0.9" {
+		t.Fatal("expected cancel to preserve existing settings")
+	}
+	clickExactControl(t, driver, "恢复默认参数")
+	clickExactControl(t, driver, "确认恢复默认")
+	if mon.updatedCfg == nil || mon.updatedCfg.Listen.UploadHost != "" {
+		t.Fatalf("expected confirmed reset to clear upload host, got %+v", mon.updatedCfg)
 	}
 }

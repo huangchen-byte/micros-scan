@@ -111,8 +111,8 @@ var settingsRegistry = []settingItemDesc{
 				},
 				func() {
 					ui.Column().FillWidth().Gap(8).Children(func() {
-						ui.Row().FillWidth().Items(ui.Center).Gap(10).Children(func() {
-							ui.Row().Grow(2).Basis(0).Items(ui.Center).Gap(6).Children(func() {
+						ui.Flow().FillWidth().Items(ui.Center).Gap(8).Children(func() {
+							ui.Row().Grow(2).Basis(0).MinWidth(180).Items(ui.Center).Gap(6).Children(func() {
 								ui.Text("IP").FontSize(12).Muted()
 								hostWrap := ui.Row().Grow(1).Basis(0)
 								if strings.TrimSpace(m.settings.uploadHost) == "" {
@@ -125,14 +125,14 @@ var settingsRegistry = []settingItemDesc{
 									}
 								})
 							})
-							ui.Row().Width(136).Items(ui.Center).Gap(6).Children(func() {
+							ui.Row().Width(120).Shrink(0).Items(ui.Center).Gap(6).Children(func() {
 								ui.Text("端口").FontSize(12).Muted()
 								if ui.TextField(&m.settings.uploadPort, "远程上传端口", strconv.Itoa(config.DefaultUploadPort)).Grow(1).Changed() {
 									markSettingChanged(changed)
 									m.resetUploadTestState()
 								}
 							})
-							ui.Row().Grow(3).Basis(0).Items(ui.Center).Gap(6).Children(func() {
+							ui.Row().Grow(3).Basis(0).MinWidth(180).Items(ui.Center).Gap(6).Children(func() {
 								ui.Text("路径").FontSize(12).Muted()
 								if ui.TextField(&m.settings.uploadPath, "远程上传路径", config.DefaultUploadPath).Grow(1).Changed() {
 									markSettingChanged(changed)
@@ -144,7 +144,7 @@ var settingsRegistry = []settingItemDesc{
 							if testBusy {
 								btnLabel = "测试中..."
 							}
-							if ui.Button(btnLabel).Outline().Disabled(testBusy).Shrink(0).Clicked() {
+							if softButton(btnLabel, "测试连接", testBusy) {
 								m.triggerUploadURLTest()
 							}
 						})
@@ -167,7 +167,7 @@ var settingsRegistry = []settingItemDesc{
 	},
 	{
 		category: settingsCatListen,
-		group:    settingsGroupListenMain,
+		group:    settingsGroupListenAdvanced,
 		keywords: "服务器存储路径 uploadPath remote_save_path 远程 目录",
 		render: func(m *Model, _ *bool) {
 			settingInfoRow(
@@ -288,28 +288,90 @@ var settingsRegistry = []settingItemDesc{
 		category: settingsCatListen,
 		group:    settingsGroupListenAdvanced,
 		keywords: "允许扩展名 后缀 jpg png bmp tif 白名单 ext",
-		render: func(m *Model, _ *bool) {
+		render: func(m *Model, changed *bool) {
 			display := strings.TrimSpace(m.settings.allowedExtensions)
 			if display == "" {
 				display = ".jpg"
 			}
-			settingRow(
-				settingRowMeta{
-					Title:       "允许扩展名",
-					Description: "逗号分隔的监控文件后缀白名单，默认 .jpg，自动忽略 .tmp / .part 等临时文件。",
-				},
-				func() {
-					ui.Wrap(display).
-						FontSize(settingDescFontSize + 1).
-						Muted().
-						MaxWidth(300).
-						TextEnd()
-					if ui.Button("修改").Outline().Small().Clicked() {
-						m.settings.allowedExtDraft = m.settings.allowedExtensions
-						m.settings.allowedExtModalOpen = true
-					}
-				},
-			)
+			ui.Column().FillWidth().Children(func() {
+				header := ui.Row().
+					FillWidth().
+					PadX(settingRowPadX).
+					PadY(settingRowPadY).
+					Items(ui.Center).
+					Gap(settingRowGap).
+					Children(func() {
+						renderSettingCopy(settingRowMeta{
+							Title:       "允许扩展名",
+							Description: "逗号分隔的监控文件后缀白名单，默认 .jpg，自动忽略 .tmp / .part 等临时文件。",
+						})
+						ui.Row().Shrink(0).Items(ui.Center).Gap(10).Children(func() {
+							ui.Wrap(display).
+								FontSize(settingDescFontSize + 1).
+								Muted().
+								MaxWidth(300).
+								TextEnd()
+							if softButton("修改", "修改", false) {
+								m.settings.extEditOpen = !m.settings.extEditOpen
+								if m.settings.extEditOpen {
+									m.settings.allowedExtDraft = m.settings.allowedExtensions
+								}
+							}
+						})
+					})
+
+				smoothReveal(header, m.settings.extEditOpen, func() {
+					theme := ui.PageTheme()
+					rim := theme.Foreground
+					rim.Alpha *= 0.08
+					warnBg, warnFg, warnIcon := statusPillPalette(*theme, pillWarning)
+					ui.Column().
+						FillWidth().
+						PadLeft(settingRowPadX).
+						PadRight(settingRowPadX).
+						PadBottom(settingRowPadY).
+						Children(func() {
+							ui.Column().
+								FillWidth().
+								Pad(12).
+								Gap(10).
+								Radius(10).
+								Background(theme.CardElevated).
+								Border(1, rim).
+								Children(func() {
+									ui.Row().
+										FillWidth().
+										PadX(10).
+										PadY(7).
+										Radius(8).
+										Background(warnBg).
+										Items(ui.Center).
+										Gap(6).
+										Children(func() {
+											if warnIcon != nil {
+												ui.Icon(*warnIcon).Size(14, 14).Color(warnFg).Shrink(0)
+											}
+											ui.Wrap("请找系统管理员确认是否已新增支持对应格式，避免上传失败").
+												FontSize(settingDescFontSize).
+												Color(warnFg).
+												Grow(1).
+												Basis(0)
+										})
+									ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
+										ui.TextField(&m.settings.allowedExtDraft, "允许扩展名输入框", ".jpg, .png").Grow(1)
+										if softButton("应用", "确认修改", false) {
+											m.settings.allowedExtensions = strings.TrimSpace(m.settings.allowedExtDraft)
+											m.settings.extEditOpen = false
+											markSettingChanged(changed)
+										}
+										if ui.Button("暂不修改").Ghost().Small().Clicked() {
+											m.settings.extEditOpen = false
+										}
+									})
+								})
+						})
+				})
+			})
 		},
 	},
 	{

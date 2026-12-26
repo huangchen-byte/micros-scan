@@ -91,18 +91,20 @@ type Model struct {
 	darkMode   bool
 	theme      gfx.Theme
 
-	bannerText         string
-	bannerIsErr        bool
-	dialogBusy         bool
-	monitorWarnOpen    bool
-	monitorWarnMessage string
-	monitorStopping    atomic.Bool
+	bannerText      string
+	bannerIsErr     bool
+	dialogBusy      bool
+	monitorStopping atomic.Bool
 
 	dirCount dirCountState
 
 	recordStatusFilter string
 	recordsPager       pagination.State
 	recordsCache       dashboardRecordsCache
+	expandedRecords    map[string]bool
+	recordDetailSel    ui.TextSelectionState
+	expandedLogs       map[int]bool
+	logDetailSel       ui.TextSelectionState
 
 	debug    debugState
 	settings settingsForm
@@ -147,8 +149,10 @@ func NewModel(deps ...Deps) *Model {
 		appVersion:   appVer,
 		activeTab:    TabDashboard,
 		darkMode:     cfg.App.DarkMode,
-		theme:        themeForMode(cfg.App.DarkMode),
-		recordsPager: pagination.State{Page: 1, PageSize: defaultListPageSize},
+		theme:           themeForMode(cfg.App.DarkMode),
+		recordsPager:    pagination.State{Page: 1, PageSize: defaultListPageSize},
+		expandedRecords: make(map[string]bool),
+		expandedLogs:    make(map[int]bool),
 		debug: debugState{
 			mode:       debugModePipeline,
 			cropWidth:  float64(recognizer.DefaultDebugCrop.Dx()),
@@ -229,8 +233,8 @@ func (m *Model) missingRequiredMonitorFields() []string {
 }
 
 // StartMonitor validates required monitor settings before starting the monitor service.
-// When any required setting is empty, it switches to the settings page, opens a warning modal,
-// and returns false without starting the monitor.
+// When any required setting is empty, it switches directly to the listen settings tab
+// without blocking the user with a modal dialog.
 func (m *Model) StartMonitor() bool {
 	if m.monitorStopping.Load() {
 		return false
@@ -239,12 +243,7 @@ func (m *Model) StartMonitor() bool {
 		m.activeTab = TabSettings
 		m.settings.activeCategory = settingsCatListen
 		m.settings.searchQuery = ""
-		m.monitorWarnMessage = fmt.Sprintf(
-			"以下必填项为空：%s。\n请先在「配置管理 - 监听与上传」中补充完整后再开启监控。",
-			strings.Join(missing, "、"),
-		)
-		m.monitorWarnOpen = true
-		m.clearErrorBanner()
+		m.setBanner("启动监控前请先补全必填项："+strings.Join(missing, "、"), true)
 		if m.deps.OnInvalidate != nil {
 			m.deps.OnInvalidate()
 		}
@@ -294,13 +293,44 @@ const TitlebarHeight float32 = 44
 
 func themeForMode(dark bool) gfx.Theme {
 	if dark {
-		return gfx.DarkTheme()
+		t := gfx.DarkTheme()
+		t.Background = gfx.RGB(12, 12, 14)
+		t.Card = gfx.RGB(24, 24, 27)
+		t.CardElevated = gfx.RGB(32, 32, 36)
+		t.Secondary = gfx.RGB(39, 39, 44)
+		t.Muted = gfx.RGB(35, 35, 40)
+		t.Border = gfx.RGBA(255, 255, 255, 0.08)
+		t.Input = gfx.RGBA(255, 255, 255, 0.14)
+		t.Success = gfx.RGB(74, 222, 128)
+		t.Warning = gfx.RGB(251, 191, 36)
+		t.Danger = gfx.RGB(248, 113, 113)
+		t.Info = gfx.RGB(56, 189, 248)
+		t.Metrics.RadiusControl = 8
+		t.Metrics.RadiusSurface = 12
+		return t
 	}
-	return gfx.LightTheme()
+	t := gfx.LightTheme()
+	t.Background = gfx.RGB(245, 245, 247)
+	t.Card = gfx.RGB(255, 255, 255)
+	t.CardElevated = gfx.RGB(244, 244, 246)
+	t.Secondary = gfx.RGB(237, 237, 240)
+	t.Muted = gfx.RGB(232, 232, 237)
+	t.Border = gfx.RGBA(15, 23, 42, 0.08)
+	t.Input = gfx.RGBA(15, 23, 42, 0.12)
+	t.Success = gfx.RGB(21, 128, 61)
+	t.Warning = gfx.RGB(180, 83, 9)
+	t.Danger = gfx.RGB(220, 38, 38)
+	t.Info = gfx.RGB(3, 105, 161)
+	t.Metrics.RadiusControl = 8
+	t.Metrics.RadiusSurface = 12
+	return t
 }
 
 var appStyles = ui.Styles{
-	Switch: microsSwitchRecipe,
+	Button:    microsButtonRecipe,
+	TextEntry: microsTextEntryRecipe,
+	Select:    microsSelectRecipe,
+	Switch:    microsSwitchRecipe,
 }
 
 // Styles returns page-wide control recipes for ui.PageConfig.
@@ -333,10 +363,10 @@ func (m *Model) WindowControlsStyle() app.WindowControlsStyle {
 	return windowControlsStyleFor(m.theme)
 }
 
-// WindowBorderColor returns the active theme's background color for Windows 11
+// WindowBorderColor returns the active theme's titlebar card color for Windows 11
 // custom-titlebar DWM border so switching light/dark updates the outer border live.
 func (m *Model) WindowBorderColor() app.Color {
-	bg := m.theme.Background
+	bg := m.theme.Card
 	return app.Color{
 		Red:   float64(bg.Red),
 		Green: float64(bg.Green),
@@ -373,11 +403,11 @@ func (m *Model) Page() {
 
 	leading, trailing := ui.TitlebarInsets()
 
-	ui.Column().Fill().Children(func() {
-		// Integrated custom titlebar strip: draggable across empty space, aligned with native/Viva window controls.
+	ui.Column().Fill().Background(theme.Background).Children(func() {
+		// Single-row integrated custom titlebar strip (44px): brand + inline tabs + conditional status chips.
 		ui.Row().FillWidth().Height(TitlebarHeight).
 			PadLeft(16 + leading).PadRight(12 + trailing).
-			Background(theme.Background).
+			Background(theme.Card).
 			Items(ui.Center).Gap(10).
 			MovesWindow().
 			Children(func() {
@@ -385,7 +415,7 @@ func (m *Model) Page() {
 					ui.Text("Micros Scan").FontSize(15).Weight(gfx.WeightSemibold)
 					if m.appVersion != "" {
 						rim := theme.Foreground
-						rim.Alpha *= 0.12
+						rim.Alpha *= 0.10
 						ui.Row().
 							PadX(7).
 							PadY(2).
@@ -402,72 +432,74 @@ func (m *Model) Page() {
 							})
 					}
 				})
+
+				ui.Container().Width(1).Height(16).Background(theme.Border).Shrink(0)
+
+				ui.Row().Height(TitlebarHeight).Items(ui.Stretch).Gap(2).Shrink(0).Children(func() {
+					for _, tab := range appTabs {
+						active := m.activeTab == tab
+						label := appTabLabel(tab)
+						fg := theme.MutedForeground
+						weight := gfx.WeightMedium
+						if active {
+							fg = theme.Foreground
+							weight = gfx.WeightSemibold
+						}
+						ui.TabBase(&m.activeTab, tab, label).
+							Height(TitlebarHeight).
+							PadX(10).
+							Items(ui.Center).
+							Justify(ui.Center).
+							Focus(ui.Look{}.Ring(2, theme.Ring)).
+							Children(func() {
+								ui.Stack().FillHeight().Children(func() {
+									ui.Row().FillHeight().Items(ui.Center).Children(func() {
+										ui.Text(label).FontSize(13).Weight(weight).Color(fg)
+									})
+									if active {
+										ui.Row().FillWidth().Height(TitlebarHeight).Items(ui.End).Children(func() {
+											ui.Container().FillWidth().Height(2).Radius(1).Background(theme.Foreground)
+										})
+									}
+								})
+							})
+					}
+				})
+
 				ui.Spacer()
 				m.renderHeaderBadges()
 			})
 
 		ui.Divider()
 
-		ui.Column().Fill().PadX(16).PadTop(12).PadBottom(16).Gap(12).Children(func() {
-			ui.Row().FillWidth().Items(ui.Center).Gap(12).Children(func() {
-				ui.Tabs(&m.activeTab, appTabs, appTabLabel)
-			})
-
-			if m.bannerText != "" {
-				bg := theme.Muted
-				fg := theme.Foreground
-				if m.bannerIsErr {
-					fg = theme.Danger
+		ui.Scroll().Fill().Children(func() {
+			ui.Column().FillWidth().PadX(16).PadTop(16).PadBottom(20).Gap(16).Children(func() {
+				if m.bannerText != "" {
+					bg := theme.CardElevated
+					fg := theme.Foreground
+					if m.bannerIsErr {
+						bg, fg, _ = statusPillPalette(*theme, pillDanger)
+					}
+					ui.Row().FillWidth().PadX(12).PadY(8).Radius(theme.Metrics.RadiusControl).Background(bg).Items(ui.Center).Gap(8).Children(func() {
+						ui.Wrap(m.bannerText).FontSize(settingDescFontSize).Color(fg).Grow(1)
+						if ui.Button("关闭提示").Ghost().Small().Clicked() {
+							m.bannerText = ""
+						}
+					})
 				}
-				ui.Row().FillWidth().Pad(8).Radius(theme.Metrics.RadiusControl).Background(bg).Items(ui.Center).Gap(8).Children(func() {
-					ui.Text(m.bannerText).Color(fg).Grow(1)
-					if ui.Button("关闭提示").Ghost().Small().Clicked() {
-						m.bannerText = ""
-					}
-				})
-			}
 
-			ui.Divider()
-
-			if m.activeTab == TabSettings {
-				m.renderSettingsView()
-			} else {
-				ui.Scroll().Fill().Children(func() {
-					switch m.activeTab {
-					case TabDashboard:
-						m.renderDashboard()
-					case TabDebug:
-						m.renderDebugView()
-					case TabLogs:
-						m.renderLogsView()
-					}
-				})
-			}
+				switch m.activeTab {
+				case TabDashboard:
+					m.renderDashboard()
+				case TabDebug:
+					m.renderDebugView()
+				case TabSettings:
+					m.renderSettingsView()
+				case TabLogs:
+					m.renderLogsView()
+				}
+			})
 		})
-	})
-
-	ui.Modal(&m.monitorWarnOpen, "无法开启监控", ui.ModalSpec{Width: 440}, func() {
-		ui.Wrap(m.monitorWarnMessage).FontSize(13)
-	}, func() {
-		if ui.Button("知道了").Primary().Clicked() {
-			m.monitorWarnOpen = false
-		}
-	})
-
-	ui.Modal(&m.settings.allowedExtModalOpen, "修改允许扩展名", ui.ModalSpec{Width: 460}, func() {
-		ui.Column().FillWidth().Gap(12).Children(func() {
-			ui.Wrap("请找系统管理员确认是否已新增支持对应格式，避免上传失败").FontSize(13)
-			ui.TextField(&m.settings.allowedExtDraft, "允许扩展名输入框", ".jpg, .png").FillWidth()
-		})
-	}, func() {
-		if ui.Button("暂不修改").Outline().Clicked() {
-			m.settings.allowedExtModalOpen = false
-		}
-		if ui.Button("确认修改").Primary().Clicked() {
-			m.settings.allowedExtensions = m.settings.allowedExtDraft
-			m.settings.allowedExtModalOpen = false
-			m.saveSettings(false)
-		}
 	})
 
 	renderToastsBelowTitlebar(&m.toaster, TitlebarHeight)
@@ -475,30 +507,23 @@ func (m *Model) Page() {
 
 func (m *Model) renderHeaderBadges() {
 	if m.monitorStopping.Load() {
-		ui.Badge("正在停止...").Secondary()
+		statusPill(pillMuted, "停止中...")
 	} else if m.deps.Manager != nil && m.deps.Manager.Running() {
-		ui.Badge("监控运行中").Success()
+		statusPill(pillSuccess, "运行中")
 	} else {
-		ui.Badge("监控已停止").Secondary()
+		statusPill(pillMuted, "已停止")
 	}
 
-	if m.deps.Pipeline != nil && m.deps.Pipeline.QRAvailable() {
-		ui.Badge("识别引擎就绪").Primary()
-	} else {
-		ui.Badge("识别引擎降级").Danger()
+	if m.deps.Pipeline != nil && !m.deps.Pipeline.QRAvailable() {
+		statusPill(pillDanger, "引擎降级")
 	}
 
 	if m.deps.HTTP != nil && m.deps.HTTP.Running() {
-		ui.Badge("HTTP 调试开启").Primary()
-	} else {
-		ui.Badge("HTTP 调试关闭").Secondary()
+		port := m.activeConfig().HTTP.Port
+		statusPill(pillInfo, fmt.Sprintf("HTTP :%d", port))
 	}
 
 	theme := ui.PageTheme()
-	hoverBg := theme.Foreground
-	hoverBg.Alpha = 0.08
-	pressedBg := theme.Foreground
-	pressedBg.Alpha = 0.14
 	icon := themeMoonIcon
 	tip := "切换到暗色模式"
 	if m.darkMode {
@@ -512,8 +537,8 @@ func (m *Model) renderHeaderBadges() {
 		Items(ui.Center).
 		Justify(ui.Center).
 		Shrink(0).
-		Hover(ui.Look{}.Background(hoverBg)).
-		Pressed(ui.Look{}.Background(pressedBg)).
+		Hover(ui.Look{}.Opacity(0.75)).
+		Pressed(ui.Look{}.Opacity(0.55)).
 		Focus(ui.Look{}.Ring(3, theme.Ring)).
 		Tooltip(tip).
 		TooltipOn(ui.TooltipBottom).

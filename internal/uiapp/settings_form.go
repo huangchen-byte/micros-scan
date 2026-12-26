@@ -61,10 +61,11 @@ type settingsForm struct {
 	activeCategory     settingsCategory
 	searchQuery        string
 	advancedListenOpen bool
+	extEditOpen        bool
+	resetConfirmOpen   bool
 
-	allowedExtModalOpen bool
-	allowedExtDraft     string
-	uploadTest          uploadTestState
+	allowedExtDraft string
+	uploadTest      uploadTestState
 
 	uploadHost          string
 	uploadPort          string
@@ -375,6 +376,17 @@ func (m *Model) triggerUploadURLTest() {
 			invalidate()
 		}
 	}()
+}
+
+func formatEngineDisplay(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "qrcode", "wechatqrcode", "qr":
+		return "二维码识别"
+	case "barcode", "zxing":
+		return "条码识别"
+	default:
+		return "自动识别"
+	}
 }
 
 func splitCSV(raw string) []string {

@@ -2,9 +2,12 @@ package uiapp
 
 import (
 	"strings"
+	"time"
 
+	"github.com/vivaui/viva/base"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/style"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/inputnumber"
 )
@@ -115,15 +118,285 @@ var settingCopyIcon = gfx.Icon{
 // settingPathOptions configures a read-only path display + picker button row.
 type settingPathOptions struct {
 	ButtonText     string
+	HitLabel       string
 	EmptyText      string
 	Disabled       bool
 	AllowClear     bool
 	AllowCopy      bool
 	HighlightEmpty bool
+	UseTintButton  bool
 	OnPick         func()
 	OnClear        func()
 	OnCopy         func(path string)
 	ClearButton    string
+}
+
+type statusPillKind uint8
+
+const (
+	pillSuccess statusPillKind = iota
+	pillWarning
+	pillDanger
+	pillInfo
+	pillMuted
+)
+
+func isDarkTheme(theme gfx.Theme) bool {
+	return theme.Background.Red < 0.5
+}
+
+func softButtonColors(theme gfx.Theme, hovered, pressed bool) (bg, fg gfx.Color) {
+	if isDarkTheme(theme) {
+		bg = gfx.RGB(39, 39, 44)
+		if pressed {
+			bg = gfx.RGB(60, 60, 68)
+		} else if hovered {
+			bg = gfx.RGB(50, 50, 56)
+		}
+		return bg, theme.Foreground
+	}
+	bg = gfx.RGB(237, 237, 240)
+	if pressed {
+		bg = gfx.RGB(217, 217, 223)
+	} else if hovered {
+		bg = gfx.RGB(226, 226, 231)
+	}
+	return bg, theme.SecondaryForeground
+}
+
+func tintButtonColors(theme gfx.Theme, hovered, pressed bool) (bg, fg gfx.Color) {
+	if isDarkTheme(theme) {
+		bg = gfx.RGBA(56, 189, 248, 0.16)
+		if pressed {
+			bg = gfx.RGBA(56, 189, 248, 0.28)
+		} else if hovered {
+			bg = gfx.RGBA(56, 189, 248, 0.24)
+		}
+		return bg, gfx.RGB(96, 165, 250)
+	}
+	bg = gfx.RGB(232, 241, 255)
+	if pressed {
+		bg = gfx.RGB(204, 224, 255)
+	} else if hovered {
+		bg = gfx.RGB(218, 233, 255)
+	}
+	return bg, gfx.RGB(0, 102, 204)
+}
+
+func statusPillPalette(theme gfx.Theme, kind statusPillKind) (bg, fg gfx.Color, icon *gfx.Icon) {
+	dark := isDarkTheme(theme)
+	switch kind {
+	case pillSuccess:
+		if dark {
+			return gfx.RGBA(34, 197, 94, 0.16), gfx.RGB(74, 222, 128), &iconCheckCircle
+		}
+		return gfx.RGB(232, 248, 238), gfx.RGB(21, 128, 61), &iconCheckCircle
+	case pillWarning:
+		if dark {
+			return gfx.RGBA(245, 158, 11, 0.16), gfx.RGB(251, 191, 36), &iconAlertTriangle
+		}
+		return gfx.RGB(254, 243, 199), gfx.RGB(180, 83, 9), &iconAlertTriangle
+	case pillDanger:
+		if dark {
+			return gfx.RGBA(248, 113, 113, 0.16), gfx.RGB(248, 113, 113), &iconXCircle
+		}
+		return gfx.RGB(254, 226, 226), gfx.RGB(220, 38, 38), &iconXCircle
+	case pillInfo:
+		if dark {
+			return gfx.RGBA(56, 189, 248, 0.16), gfx.RGB(56, 189, 248), &iconInfoCircle
+		}
+		return gfx.RGB(224, 242, 254), gfx.RGB(3, 105, 161), &iconInfoCircle
+	default:
+		return theme.Muted, theme.MutedForeground, nil
+	}
+}
+
+func statusPill(kind statusPillKind, label string) {
+	theme := *ui.PageTheme()
+	bg, fg, icon := statusPillPalette(theme, kind)
+	ui.Row().
+		PadX(8).
+		PadY(3).
+		Radius(gfx.RadiusFull).
+		Background(bg).
+		Items(ui.Center).
+		Gap(4).
+		Shrink(0).
+		Children(func() {
+			if icon != nil {
+				ui.Icon(*icon).Size(12, 12).Color(fg).Shrink(0)
+			}
+			ui.Text(label).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(fg)
+		})
+}
+
+func softButton(label, hitLabel string, disabled bool) bool {
+	return softIconButton(label, hitLabel, gfx.Icon{}, disabled)
+}
+
+func softIconButton(label, hitLabel string, icon gfx.Icon, disabled bool) bool {
+	theme := *ui.PageTheme()
+	if hitLabel == "" {
+		hitLabel = label
+	}
+	bg, fg := softButtonColors(theme, false, false)
+	hoverBg, _ := softButtonColors(theme, true, false)
+	pressBg, _ := softButtonColors(theme, true, true)
+	btn := ui.ButtonBase(hitLabel).
+		Height(30).
+		PadX(11).
+		Radius(theme.Metrics.RadiusControl).
+		Background(bg).
+		Items(ui.Center).
+		Justify(ui.Center).
+		Shrink(0).
+		Disabled(disabled).
+		Hover(ui.Look{}.Background(hoverBg)).
+		Pressed(ui.Look{}.Background(pressBg)).
+		Focus(ui.Look{}.Ring(3, theme.Ring))
+	if disabled {
+		fg.Alpha *= 0.48
+	}
+	return btn.Children(func() {
+		ui.Row().Items(ui.Center).Gap(5).Children(func() {
+			if len(icon.Commands) > 0 {
+				ui.Icon(icon).Size(13, 13).Color(fg).Shrink(0)
+			}
+			ui.Text(label).FontSize(settingDescFontSize).Weight(gfx.WeightMedium).Color(fg)
+		})
+	}).Clicked()
+}
+
+func tintButton(label string, disabled bool) bool {
+	theme := *ui.PageTheme()
+	bg, fg := tintButtonColors(theme, false, false)
+	hoverBg, _ := tintButtonColors(theme, true, false)
+	pressBg, _ := tintButtonColors(theme, true, true)
+	btn := ui.ButtonBase(label).
+		Height(30).
+		PadX(11).
+		Radius(theme.Metrics.RadiusControl).
+		Background(bg).
+		Items(ui.Center).
+		Justify(ui.Center).
+		Shrink(0).
+		Disabled(disabled).
+		Hover(ui.Look{}.Background(hoverBg)).
+		Pressed(ui.Look{}.Background(pressBg)).
+		Focus(ui.Look{}.Ring(3, theme.Ring))
+	if disabled {
+		fg.Alpha *= 0.48
+	}
+	return btn.Children(func() {
+		ui.Text(label).FontSize(settingDescFontSize).Weight(gfx.WeightMedium).Color(fg)
+	}).Clicked()
+}
+
+func textTintButton(label string, disabled bool) bool {
+	theme := *ui.PageTheme()
+	_, fg := tintButtonColors(theme, false, false)
+	if disabled {
+		fg.Alpha *= 0.48
+	}
+	return ui.ButtonBase(label).
+		Height(30).
+		PadX(6).
+		Radius(theme.Metrics.RadiusControl).
+		Items(ui.Center).
+		Justify(ui.Center).
+		Shrink(0).
+		Disabled(disabled).
+		Hover(ui.Look{}.Opacity(0.75)).
+		Pressed(ui.Look{}.Opacity(0.55)).
+		Focus(ui.Look{}.Ring(3, theme.Ring)).
+		Children(func() {
+			ui.Text(label).FontSize(settingDescFontSize).Weight(gfx.WeightMedium).Color(fg)
+		}).Clicked()
+}
+
+func searchTextField(value *string, hitLabel, placeholder string) bool {
+	theme := *ui.PageTheme()
+	rim := theme.Foreground
+	rim.Alpha *= 0.09
+	bg := theme.CardElevated
+	if isDarkTheme(theme) {
+		bg = gfx.RGB(34, 34, 38)
+	} else {
+		bg = gfx.RGB(239, 239, 242)
+	}
+	changed := false
+	ui.Row().
+		Grow(1).
+		Basis(0).
+		MinWidth(180).
+		Height(36).
+		PadLeft(11).
+		PadRight(6).
+		Radius(10).
+		Background(bg).
+		Border(1, rim).
+		Items(ui.Center).
+		Gap(6).
+		Children(func() {
+			ui.Icon(iconSearch).Size(15, 15).Color(theme.MutedForeground).Shrink(0)
+			if ui.TextField(value, hitLabel, placeholder).Grow(1).Changed() {
+				changed = true
+			}
+			if strings.TrimSpace(*value) != "" {
+				if ui.Button("清除").Ghost().Small().Clicked() {
+					*value = ""
+					changed = true
+				}
+			}
+		})
+	return changed
+}
+
+func smoothReveal(header ui.Box, open bool, body func()) {
+	target := float32(0)
+	if open {
+		target = 1
+	}
+	progress := base.Canvas().Animate(header.N().ID, 0, target, gfx.Motion{
+		Duration: 200 * time.Millisecond,
+		Easing:   gfx.EaseInOut,
+	})
+	if (open || progress > 0.01) && body != nil {
+		ui.Column().FillWidth().Reveal(progress).Children(body)
+	}
+}
+
+func detailCodeBox(sel *ui.TextSelectionState, content string, isErr bool, copyBtnLabel, copyHitLabel string, onCopy func()) {
+	theme := *ui.PageTheme()
+	rim := theme.Foreground
+	rim.Alpha *= 0.09
+	bg := gfx.RGB(246, 247, 249)
+	fg := theme.Foreground
+	if isDarkTheme(theme) {
+		bg = gfx.RGB(18, 18, 21)
+	}
+	if isErr {
+		fg = theme.Danger
+	}
+	ui.Column().FillWidth().Gap(8).Items(ui.Start).Children(func() {
+		ui.Column().
+			FillWidth().
+			PadX(14).
+			PadY(10).
+			Radius(10).
+			Background(bg).
+			Border(1, rim).
+			Children(func() {
+				ui.TextSelectionArea(sel).FillWidth().Children(func() {
+					ui.Wrap(content).FontSize(settingDescFontSize).Color(fg)
+				})
+			})
+		if copyBtnLabel != "" && onCopy != nil {
+			if softIconButton(copyBtnLabel, copyHitLabel, settingCopyIcon, false) {
+				onCopy()
+			}
+		}
+	})
 }
 
 // settingSection renders a titled group header followed by a bordered card
@@ -187,7 +460,8 @@ func settingSectionFull(title, titleTooltipLabel, titleTooltip, description stri
 			FillWidth().
 			Background(theme.Card).
 			Border(1, rim).
-			Radius(theme.Metrics.RadiusSurface + 2).
+			Radius(theme.Metrics.RadiusSurface).
+			Shadow(gfx.ShadowXS).
 			Children(func() {
 				rendered := 0
 				for _, row := range rows {
@@ -205,51 +479,46 @@ func settingSectionFull(title, titleTooltipLabel, titleTooltip, description stri
 }
 
 // settingCollapsibleSection renders a bordered card whose top header toggles
-// expansion of the inner rows, displaying a compact summary when collapsed.
+// expansion of the inner rows with a left-aligned chevron and smooth Reveal motion.
 func settingCollapsibleSection(title, countLabel, summary string, open *bool, rows ...func()) {
 	theme := ui.PageTheme()
 	rim := theme.Foreground
-	rim.Alpha *= 0.12
-	hoverBg := theme.Foreground
-	hoverBg.Alpha = 0.04
-	pressedBg := theme.Foreground
-	pressedBg.Alpha = 0.08
+	rim.Alpha *= 0.10
 
 	ui.Column().
 		FillWidth().
 		Background(theme.Card).
 		Border(1, rim).
-		Radius(theme.Metrics.RadiusSurface + 2).
+		Radius(theme.Metrics.RadiusSurface).
+		Shadow(gfx.ShadowXS).
 		Children(func() {
-			ui.DisclosureBase(open, title).
+			header := ui.DisclosureBase(open, title).
 				FillWidth().
 				PadX(settingRowPadX).
 				PadY(settingRowPadY).
-				Hover(ui.Look{}.Background(hoverBg)).
-				Pressed(ui.Look{}.Background(pressedBg)).
 				Focus(ui.Look{}.Ring(3, theme.Ring)).
 				Children(func() {
-					ui.Row().FillWidth().Items(ui.Center).Gap(12).Children(func() {
+					ui.Row().FillWidth().Items(ui.Center).Gap(10).Children(func() {
+						chevron := iconChevronRight
+						if *open {
+							chevron = settingChevronDownIcon
+						}
+						ui.Icon(chevron).Size(15, 15).Muted().Shrink(0)
 						ui.Column().Grow(1).Basis(0).Gap(2).Children(func() {
 							ui.Row().Items(ui.Center).Gap(8).Children(func() {
 								ui.Text(title).FontSize(settingTitleFontSize).Weight(gfx.WeightSemibold)
 								if countLabel != "" {
-									ui.Badge(countLabel).Secondary()
+									statusPill(pillMuted, countLabel)
 								}
 							})
 							if summary != "" {
 								ui.Wrap(summary).FontSize(settingDescFontSize).Muted()
 							}
 						})
-						chevron := settingChevronDownIcon
-						if *open {
-							chevron = settingChevronUpIcon
-						}
-						ui.Icon(chevron).Size(16, 16).Muted().Shrink(0)
 					})
 				})
 
-			if *open {
+			smoothReveal(header, *open, func() {
 				for _, row := range rows {
 					if row == nil {
 						continue
@@ -257,7 +526,7 @@ func settingCollapsibleSection(title, countLabel, summary string, open *bool, ro
 					ui.Divider()
 					row()
 				}
-			}
+			})
 		})
 }
 
@@ -355,12 +624,17 @@ func settingPathRow(meta settingRowMeta, value string, opts settingPathOptions) 
 		}
 	}
 
+	btnHitLabel := strings.TrimSpace(opts.HitLabel)
+	if btnHitLabel == "" {
+		btnHitLabel = btnText
+	}
+
 	settingRow(meta, func() {
 		theme := ui.PageTheme()
 		if opts.HighlightEmpty && isEmpty {
 			ui.Row().
 				PadX(10).
-				PadY(6).
+				PadY(5).
 				Border(1.5, theme.Danger).
 				Radius(theme.Metrics.RadiusControl).
 				Items(ui.Center).
@@ -368,58 +642,44 @@ func settingPathRow(meta settingRowMeta, value string, opts settingPathOptions) 
 					ui.Wrap(display).
 						FontSize(settingDescFontSize + 1).
 						Color(theme.Danger).
-						MaxWidth(480).
+						MaxWidth(420).
 						TextEnd()
 				})
 		} else if opts.AllowCopy && !isEmpty {
-			hoverBg := theme.Foreground
-			hoverBg.Alpha = 0.08
-			pressedBg := theme.Foreground
-			pressedBg.Alpha = 0.14
 			copyLabel := "复制" + meta.Title
-			ui.Row().Items(ui.Center).Gap(4).Children(func() {
-				ui.Wrap(display).
-					FontSize(settingDescFontSize + 1).
-					Muted().
-					MaxWidth(480).
-					TextEnd()
-				if ui.ButtonBase(copyLabel).
-					Width(26).
-					Height(26).
-					Radius(theme.Metrics.RadiusControl).
-					Items(ui.Center).
-					Justify(ui.Center).
-					Shrink(0).
-					Hover(ui.Look{}.Background(hoverBg)).
-					Pressed(ui.Look{}.Background(pressedBg)).
-					Focus(ui.Look{}.Ring(3, theme.Ring)).
-					Tooltip(copyLabel).
-					TooltipOn(ui.TooltipBottom).
-					Children(func() {
-						ui.Icon(settingCopyIcon).Size(14, 14).Color(theme.MutedForeground)
-					}).Clicked() {
-					if opts.OnCopy != nil {
-						opts.OnCopy(display)
-					}
+			ui.Wrap(display).
+				FontSize(settingDescFontSize).
+				Muted().
+				MaxWidth(340).
+				TextEnd()
+			if softIconButton("复制", copyLabel, settingCopyIcon, opts.Disabled) {
+				if opts.OnCopy != nil {
+					opts.OnCopy(display)
 				}
-			})
+			}
 		} else {
 			ui.Wrap(display).
-				FontSize(settingDescFontSize + 1).
+				FontSize(settingDescFontSize).
 				Muted().
-				MaxWidth(480).
+				MaxWidth(420).
 				TextEnd()
 		}
 
 		if opts.AllowClear && !isEmpty {
-			if ui.Button(clearText).Ghost().Small().Disabled(opts.Disabled).Clicked() {
+			if textTintButton(clearText, opts.Disabled) {
 				if opts.OnClear != nil {
 					opts.OnClear()
 				}
 			}
 		}
 
-		if ui.Button(btnText).Outline().Disabled(opts.Disabled).Clicked() {
+		if opts.UseTintButton && isEmpty {
+			if tintButton(btnHitLabel, opts.Disabled) {
+				if opts.OnPick != nil {
+					opts.OnPick()
+				}
+			}
+		} else if softButton(btnText, btnHitLabel, opts.Disabled) {
 			if opts.OnPick != nil {
 				opts.OnPick()
 			}
@@ -464,6 +724,55 @@ func settingSelectRow[T comparable](meta settingRowMeta, value *T, options []T, 
 		}
 	})
 	return changed
+}
+
+// microsButtonRecipe applies soft borderless secondary fills and subtle shadows on primary/danger buttons.
+func microsButtonRecipe(theme gfx.Theme, variant style.ButtonVariant, state gfx.State) style.ButtonLook {
+	look := components.ButtonRecipe(theme, variant, state)
+	look.Radius = theme.Metrics.RadiusControl
+	switch variant {
+	case style.VariantPrimary, style.VariantDanger:
+		look.Shadow = gfx.ShadowXS
+	case style.VariantSecondary:
+		bg, fg := softButtonColors(theme, !state.Disabled && state.Hovered, !state.Disabled && state.Pressed)
+		if state.Disabled {
+			bg.Alpha *= 0.5
+			fg.Alpha *= 0.5
+		}
+		look.Background = bg
+		look.Foreground = fg
+		look.Filled = true
+		look.Bordered = false
+	}
+	return look
+}
+
+// microsTextEntryRecipe gives text inputs a soft filled neutral surface that lifts to card white on focus.
+func microsTextEntryRecipe(theme gfx.Theme, state gfx.State) style.TextEntryLook {
+	look := components.TextEntryRecipe(theme, state)
+	look.Radius = theme.Metrics.RadiusControl
+	if state.Focused {
+		look.Fill = theme.Card
+		look.Border = theme.Ring
+		look.BorderWidth = 1
+		return look
+	}
+	if isDarkTheme(theme) {
+		look.Fill = gfx.RGB(34, 34, 38)
+	} else {
+		look.Fill = gfx.RGB(239, 239, 242)
+	}
+	look.Border = gfx.RGBA(0, 0, 0, 0)
+	look.BorderWidth = 0
+	look.Shadow = gfx.ShadowNone
+	return look
+}
+
+// microsSelectRecipe aligns select triggers with the soft filled input surface.
+func microsSelectRecipe(theme gfx.Theme, state gfx.State, placeholder bool) (style.TextEntryLook, gfx.Color, gfx.Color) {
+	baseLook := components.SelectRecipe(theme, state, placeholder)
+	surface := microsTextEntryRecipe(theme, state)
+	return surface, baseLook.Foreground, baseLook.Chevron
 }
 
 // microsSwitchRecipe adjusts Viva's default switch thumb color in dark mode
